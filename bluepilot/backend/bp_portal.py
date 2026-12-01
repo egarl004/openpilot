@@ -178,6 +178,9 @@ from bluepilot.backend.utils.power import (
 # WebSocket
 from bluepilot.backend.realtime import WebSocketBroadcaster, WebSocketEvent
 
+# Live IMU stream (read-only, used by the iOS tuner app)
+from bluepilot.backend.realtime.sensor_stream import handle_sensor_stream
+
 # Log download handlers
 from bluepilot.backend.handlers.log_downloads import (
     handle_qlog_download, handle_rlog_download
@@ -881,6 +884,7 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
                     '/api/websocket_status',
                     '/api/drive-stats',
                     '/api/panels',
+                    '/api/sensors',  # read-only IMU stream; sensord only publishes onroad
                 ]
                 is_allowed_onroad = any(path.startswith(ep) for ep in allowed_onroad_prefixes)
 
@@ -901,6 +905,11 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
             # Route handlers
             if path in SPA_ROUTES or path.startswith('/settings/'):
                 self.send_file_response(str(WEBAPP_DIR / 'index.html'), 'text/html')
+                return
+
+            # Live IMU stream: holds this request thread open until the client disconnects
+            if path == '/api/sensors/stream':
+                handle_sensor_stream(self, parse_qs(parsed.query), is_onroad)
                 return
 
             # API routes - separate if/elif chain since SPA routes return early
