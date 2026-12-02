@@ -580,6 +580,35 @@ struct ControllerStateBP @0xcd96dafb67a082d0 {
   csCruiseEnabled @73 :Bool;  # carState.cruiseState.enabled
   csCruiseSpeed @74 :Float32;  # carState.cruiseState.speed
 
+  # BluePilot: the lateral frame as sent on the last lateral tick (20 Hz values, repeated here every
+  # frame) in the lateral code's own sign convention, how angle mode arrived at its path angle
+  # (lat*/ang*, zero while inactive or outside angle mode), and the steering system's own status
+  # read back off CAN (pscm*/eps*). For the tuner stream and route analysis; nothing reads them back.
+  latTxActive @75 :Bool;  # lateral mode sent as active
+  latTxPathAngle @76 :Float32;  # rad
+  latTxPathOffset @77 :Float32;  # m
+  latTxCurvature @78 :Float32;  # 1/m (0 in angle mode)
+  latTxCurvatureRate @79 :Float32;  # 1/m^2
+  angKappaCmd @80 :Float32;  # 1/m: curvature the path angle was derived from (after blend, trim, deviation clip)
+  angGain @81 :Float32;  # curvature_factor applied: path_angle = kappa * v * gain
+  angGainCurvature @82 :Float32;  # 1/m: curvature the gain was chosen from
+  angSmoothCurvature @83 :Float32;  # 1/m: what gain_schedule.py would choose it from (runs whether or not it is used)
+  angPredictedCurvature @84 :Float32;  # 1/m: model curvature at the lookup time
+  angLookupTime @85 :Float32;  # s: model lookup time, including any highway lookahead
+  angBlend @86 :Float32;  # share of the predicted curvature in the request
+  pscmLatCtlStat @87 :UInt8;  # LatCtlSte_D_Stat: 0 unavailable, 1 available, 2 in progress, 3 ramp out, 4 denied
+  pscmLimStat @88 :UInt8;  # LatCtlLim_D_Stat: 0 not reached, 1 close, 2 reached, 3 limit with driver active
+  pscmCapability @89 :UInt8;  # LatCtlCpblty_D_Stat: 0 none, 1 limited, 2 extended, 3 faulty
+  pscmHandsOff @90 :Bool;  # LaHandsOff_B_Actl
+  pscmHandsOnConfident @91 :Bool;  # TjaHandsOnCnfdnc_B_Est
+  pscmActDeny @92 :Bool;  # LaActDeny_B_Actl
+  pscmActAvail @93 :UInt8;  # LaActAvail_D_Actl
+  epsMotorCurrent @94 :Float32;  # A: EPAS_INFO SteMdule_I_Est
+  epsDriverActive @95 :Bool;  # EPAS_INFO DrvSteActv_B_Stat
+  epsDriverTorque @96 :Float32;  # Nm: EPAS_INFO DrvSte_Tq_Actl
+  bmsSmoothGainStep @97 :Bool;  # FordSmoothGainStep_ang
+  bmsHighwayLookaheadMs @98 :UInt8;  # FordHighwayLookaheadMs_ang
+
   enum LateralMode {
     openpilot @0;  # BP lateral bypassed (disable_BP_lat_UI)
     curvature @1;

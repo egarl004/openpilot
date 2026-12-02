@@ -46,18 +46,20 @@ PROTOCOL_VERSION = 1
 
 FLAG = "flag"   # column kind: bool, sent as 0/1
 ENUM = "enum"   # column kind: capnp enum, sent as its ordinal
+INT = "int"     # column kind: integer
 
 
 class Column(NamedTuple):
     name: str
     unit: str
-    kind: object   # int = decimal places to keep, or FLAG / ENUM
+    kind: object   # int = decimal places to keep, or FLAG / ENUM / INT
 
 
 class Channel(NamedTuple):
     service: str                                    # cereal service this channel reads
     columns: Tuple[Column, ...]                     # the values that follow t in each row
     read: Callable[[object], Optional[Sequence]]    # cereal event -> (t_seconds, *values), None to skip
+    every: int = 1                                  # keep one message in this many
 
 
 def _imu_channel(service: str, field: str, unit: str) -> Channel:
@@ -75,7 +77,7 @@ def _imu_channel(service: str, field: str, unit: str) -> Channel:
     return Channel(service, (Column("x", unit, 4), Column("y", unit, 4), Column("z", unit, 4)), read)
 
 
-def _struct_channel(service: str, spec: Sequence[Tuple[str, str, str, object]]) -> Channel:
+def _struct_channel(service: str, spec: Sequence[Tuple[str, str, str, object]], every: int = 1) -> Channel:
     """spec rows are (column name, attribute path under the service's struct, unit, kind)."""
     get = attrgetter("logMonoTime", *(f"{service}.{path}" for _, path, _, _ in spec))
 
@@ -83,12 +85,12 @@ def _struct_channel(service: str, spec: Sequence[Tuple[str, str, str, object]]) 
         values = get(msg)
         return (values[0] * 1e-9,) + values[1:]
 
-    return Channel(service, tuple(Column(name, unit, kind) for name, _, unit, kind in spec), read)
+    return Channel(service, tuple(Column(name, unit, kind) for name, _, unit, kind in spec), read, every)
 
 
 # Channel name (what a client asks for and gets back) -> where it comes from.
 # The first two are raw sensord output at 104 Hz. "car", "control", "output" and "bp" are
-# 100 Hz; the rest are 20 Hz.
+# 100 Hz; "delay" is 4 Hz; the rest are 20 Hz.
 CHANNELS: Dict[str, Channel] = {
     "accelerometer": _imu_channel("accelerometer", "acceleration", "m/s^2"),
     "gyroscope": _imu_channel("gyroscope", "gyroUncalibrated", "rad/s"),
@@ -184,6 +186,59 @@ CHANNELS: Dict[str, Channel] = {
         ("steerRatio", "steerRatio", "", 3),
         ("stiffnessFactor", "stiffnessFactor", "", 3),
     )),
+
+    # The lateral frame as sent to the steering system, and how angle mode arrived at it. The car
+    # controller works these out at 20 Hz and card.py repeats them in every 100 Hz
+    # controllerStateBP, so one message in five carries all of it. Signs are the lateral code's
+    # own; the wire carries the negatives.
+    "steer": _struct_channel("controllerStateBP", (
+        ("txActive", "latTxActive", "", FLAG),
+        ("pathAngle", "latTxPathAngle", "rad", 6),
+        ("pathOffset", "latTxPathOffset", "m", 4),
+        ("curvature", "latTxCurvature", "1/m", 6),
+        ("curvatureRate", "latTxCurvatureRate", "1/m^2", 7),
+        ("kappaCmd", "angKappaCmd", "1/m", 6),
+        ("gain", "angGain", "", 4),
+        ("gainCurvature", "angGainCurvature", "1/m", 6),
+        ("smoothCurvature", "angSmoothCurvature", "1/m", 6),
+        ("predictedCurvature", "angPredictedCurvature", "1/m", 6),
+        ("lookupTime", "angLookupTime", "s", 3),
+        ("blend", "angBlend", "", 3),
+    ), every=5),
+
+    # The steering system's (PSCM) own status, read back off CAN.
+    "pscm": _struct_channel("controllerStateBP", (
+        ("latCtlStat", "pscmLatCtlStat", "0 unavailable, 1 available, 2 in progress, 3 ramp out, 4 denied", INT),
+        ("limStat", "pscmLimStat", "0 not reached, 1 close, 2 reached, 3 limit with driver active", INT),
+        ("capability", "pscmCapability", "0 none, 1 limited, 2 extended, 3 faulty", INT),
+        ("handsOff", "pscmHandsOff", "", FLAG),
+        ("handsOnConfident", "pscmHandsOnConfident", "", FLAG),
+        ("actDeny", "pscmActDeny", "", FLAG),
+        ("actAvail", "pscmActAvail", "", INT),
+        ("motorCurrent", "epsMotorCurrent", "A", 2),
+        ("driverActive", "epsDriverActive", "", FLAG),
+        ("driverTorque", "epsDriverTorque", "Nm", 3),
+    ), every=5),
+
+    # lagd's running estimate of how long the steering takes to respond.
+    "delay": _struct_channel("liveDelay", (
+        ("lateralDelay", "lateralDelay", "s", 4),
+        ("lateralDelayEstimate", "lateralDelayEstimate", "s", 4),
+        ("status", "status", "0 unestimated, 1 estimated, 2 invalid", ENUM),
+        ("calPerc", "calPerc", "%", INT),
+    )),
+
+    # locationd's fused motion estimate: body attitude and rates in the calibrated device frame.
+    "pose": _struct_channel("livePose", (
+        ("roll", "orientationNED.x", "rad", 5),
+        ("pitch", "orientationNED.y", "rad", 5),
+        ("rollRate", "angularVelocityDevice.x", "rad/s", 5),
+        ("pitchRate", "angularVelocityDevice.y", "rad/s", 5),
+        ("yawRate", "angularVelocityDevice.z", "rad/s", 5),
+        ("accelX", "accelerationDevice.x", "m/s^2", 3),
+        ("accelY", "accelerationDevice.y", "m/s^2", 3),
+        ("accelZ", "accelerationDevice.z", "m/s^2", 3),
+    )),
 }
 DEFAULT_SERVICES = ("accelerometer",)
 
@@ -219,7 +274,7 @@ class SharedSubscriptions:
     subscribers; see the "car" channel.
     """
 
-    # Rows a client may fall behind by before its oldest are dropped. About 5 s of every channel.
+    # Rows a client may fall behind by before its oldest are dropped. About 6 s of every channel.
     PENDING_LIMIT = 5000
 
     def __init__(self, messaging=None):
@@ -227,6 +282,7 @@ class SharedSubscriptions:
         self._lock = threading.Lock()
         self._socks: Dict[str, object] = {}                             # service -> socket, never closed
         self._broken: set = set()                                       # channels that could not be read
+        self._seen: Dict[str, int] = {}                                 # messages seen per channel, for Channel.every
         self._pending: Dict[object, Tuple[frozenset, collections.deque]] = {}   # client -> (its channels, its rows)
 
     def _drain(self, service: str) -> list:
@@ -278,10 +334,14 @@ class SharedSubscriptions:
                     self._broken.update(channels)
                     continue
                 for channel in channels:
-                    read = CHANNELS[channel].read
+                    read, every = CHANNELS[channel].read, CHANNELS[channel].every
                     queues = [queue for wanted, queue in self._pending.values() if channel in wanted]
                     try:
                         for msg in msgs:
+                            if every > 1:
+                                seen = self._seen[channel] = self._seen.get(channel, 0) + 1
+                                if seen % every:
+                                    continue
                             values = read(msg)
                             if values is not None:
                                 for queue in queues:
@@ -355,6 +415,8 @@ def _wire_value(value, kind):
         return 1 if value else 0
     if kind is ENUM:
         return int(getattr(value, "raw", value))
+    if kind is INT:
+        return int(value)
     value = round(value, kind)
     # JSON has no NaN or Infinity; a strict parser would reject the whole line.
     return value if value == value and abs(value) != float("inf") else None

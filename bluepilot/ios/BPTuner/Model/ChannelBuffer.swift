@@ -3,8 +3,8 @@ import Foundation
 /// The last several seconds of one stream channel, oldest first. Every row starts with the
 /// device time, followed by the channel's columns in the order the device listed them.
 struct ChannelBuffer: Sendable {
-    /// Long enough to cover an event clip's lead-in with room to spare.
-    static let retention = 20.0
+    /// Long enough to cover the longest event clip (15 s before the press, 5 s after) with room to spare.
+    static let retention = 24.0
 
     let columns: [String]
     let units: [String]

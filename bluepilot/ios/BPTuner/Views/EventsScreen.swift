@@ -4,25 +4,39 @@ import SwiftUI
 /// The saved event clips, newest first. Rows link to an `EventSummary.ID`; the navigation stack
 /// that hosts this screen supplies the destination (`EventDetailScreen`).
 struct EventsScreen: View {
-    let events: EventStore
+    @Bindable var events: EventStore
 
     var body: some View {
         List {
-            ForEach(events.events) { event in
-                NavigationLink(value: event.id) {
-                    EventRow(event: event)
+            Section {
+                Picker("Lead-in", selection: $events.leadIn) {
+                    ForEach(EventStore.leadInOptions, id: \.self) { seconds in
+                        Text("\(Int(seconds)) s").tag(seconds)
+                    }
                 }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Saved before each press")
+            } footer: {
+                Text("\(Int(EventStore.postSeconds)) seconds are always saved after the press.")
             }
-            .onDelete { offsets in
-                for id in offsets.map({ events.events[$0].id }) {
-                    events.delete(id)
+
+            Section {
+                ForEach(events.events) { event in
+                    NavigationLink(value: event.id) {
+                        EventRow(event: event)
+                    }
                 }
-            }
-        }
-        .overlay {
-            if events.events.isEmpty {
-                ContentUnavailableView("No Events Yet", systemImage: "record.circle",
-                                       description: Text("Tap Mark Event while driving to save the 5 seconds before and after."))
+                .onDelete { offsets in
+                    for id in offsets.map({ events.events[$0].id }) {
+                        events.delete(id)
+                    }
+                }
+                if events.events.isEmpty {
+                    ContentUnavailableView("No Events Yet", systemImage: "record.circle",
+                                           description: Text("Tap Mark Event while driving to save what led up to that moment and the \(Int(EventStore.postSeconds)) seconds after."))
+                        .listRowBackground(Color.clear)
+                }
             }
         }
         .toolbar {
@@ -172,6 +186,12 @@ private enum ClipFacts {
         }
         if case .bool(let on)? = clip.tuning["FordBumpHoldEnabled"] {
             rows.append(("Bump hold", on ? "On" : "Off"))
+        }
+        if case .bool(let on)? = clip.tuning["FordSmoothGainStep_ang"] {
+            rows.append(("Smooth gain step", on ? "On" : "Off"))
+        }
+        if case .number(let ms)? = clip.tuning["FordHighwayLookaheadMs_ang"] {
+            rows.append(("Highway lookahead", ms == 0 ? "Off" : "\(Int(ms)) ms"))
         }
         let rowCount = clip.channels.values.reduce(0) { $0 + $1.rows.count }
         rows.append(("Data", "\(clip.channels.count) channels, \(rowCount.formatted()) rows"))

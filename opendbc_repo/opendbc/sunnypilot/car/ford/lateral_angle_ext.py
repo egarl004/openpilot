@@ -39,6 +39,7 @@ from opendbc.car import DT_CTRL
 from opendbc.car.lateral import apply_std_steer_angle_limits
 from opendbc.car.ford.values import CAR, CarControllerParams
 from opendbc.sunnypilot.car.ford.lateral_curv_ext import LateralResult
+from opendbc.sunnypilot.car.ford.gain_schedule import AHEAD_TIMES_S, GainSchedule, highway_lookahead_s, sanitize_lookahead_ms
 from opendbc.sunnypilot.car.ford.human_turn import HumanTurnDetector
 from opendbc.sunnypilot.car.ford.lane_center_trim import LaneCenterTrim
 from opendbc.sunnypilot.car.ford.values_ext import BP_ANGLE_LIMITS
@@ -201,6 +202,22 @@ class LateralAngleExt:
     self.stall_blip_count = 0         # pulses fired this stall episode
     self.angle_stall_blip_active = False
     self.press_timer_s = 0.0          # continuous steeringPressed time, for the hand-off blip
+    # BluePilot: optional tuning, both off by default (see gain_schedule.py).
+    #   smooth_gain_step     -- pick the straight-vs-curve gain from the road's curvature (slow)
+    #                           instead of from the command itself. ``FordSmoothGainStep_ang``.
+    #   highway_lookahead_ms -- extra model lookup time at highway speed. ``FordHighwayLookaheadMs_ang``.
+    self.smooth_gain_step = False
+    self.highway_lookahead_ms = 0
+    # Runs every active tick whether or not smooth_gain_step is on, so its choice is always
+    # published for comparison; only read back into the gain when the option is on.
+    self.gain_schedule = GainSchedule(_STEER_DT)
+    self._gain_schedule_ticked = False   # did it run on the previous lateral tick?
+    # Telemetry for controllerStateBP (see angle_debug); nothing reads these back.
+    self.bp_predicted_curvature = 0.0   # model curvature at the lookup time
+    self.bp_blend_used = 0.0            # share of the predicted curvature in the request
+    self.bp_gain_curvature = 0.0        # curvature the gain was chosen from
+    self.bp_smooth_curvature = 0.0      # what gain_schedule would choose it from
+    self.bp_angle_gain = 0.0            # curvature_factor applied
 
   def update_angle_params(self, params):
     """Sets per-platform gain defaults and reads user angle-tuning params."""
@@ -252,6 +269,26 @@ class LateralAngleExt:
               float(raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw), min_value, max_value)))
         except Exception:
           pass
+      # BluePilot: optional tuning (gain_schedule.py). Unset or unreadable means off / 0, i.e. stock.
+      try:
+        self.smooth_gain_step = bool(params.get_bool("FordSmoothGainStep_ang"))
+      except Exception:
+        self.smooth_gain_step = False
+      try:
+        self.highway_lookahead_ms = sanitize_lookahead_ms(params.get("FordHighwayLookaheadMs_ang", return_default=True))
+      except Exception:
+        self.highway_lookahead_ms = 0
+
+  def angle_debug(self):
+    """BluePilot: how the last active tick arrived at its path angle, for controllerStateBP.
+    (kappa_cmd, gain, gain curvature, smooth-schedule curvature, predicted curvature, lookup time, blend)
+    Telemetry only. Returns None rather than raise."""
+    try:
+      return (float(self.bp_kappa_cmd), float(self.bp_angle_gain), float(self.bp_gain_curvature),
+              float(self.bp_smooth_curvature), float(self.bp_predicted_curvature),
+              float(self.bp_curvature_lookup_time), float(self.bp_blend_used))
+    except Exception:
+      return None
 
   def update_angle_strategy(self, CC, CS, actuators, CP):
     """
@@ -261,6 +298,10 @@ class LateralAngleExt:
     Blended κ is not passed through Ford c2 rate / DBC limits (those target the curvature actuator).
     """
     self._ensure_lateral_curv_initialized(CP)
+    # BluePilot: the gain schedule starts fresh after any tick it did not run on (inactive,
+    # human-turn override, stall blip all return before reaching it).
+    _gain_schedule_ticked_last = self._gain_schedule_ticked
+    self._gain_schedule_ticked = False
 
     v_ego = float(CS.out.vEgoRaw)
     d_ref = pscm_d_ref_m(v_ego)
@@ -424,6 +465,9 @@ class LateralAngleExt:
     else:
       _kappa_factor = float(interp(abs(desired_curvature), [_VLT_KAPPA_FULL, _VLT_KAPPA_TAPER], [1.0, 0.0]))
     curvature_lookup_time = _t_base + self.vlt_extra_max * _speed_factor * _kappa_factor
+    # BluePilot: optional extra lookahead at highway speed. Exactly 0.0 unless
+    # FordHighwayLookaheadMs_ang is set (see gain_schedule.py).
+    curvature_lookup_time += highway_lookahead_s(self.highway_lookahead_ms, v_ego)
     self.bp_curvature_lookup_time = curvature_lookup_time
 
     predicted_curvature = 0.0
@@ -463,6 +507,8 @@ class LateralAngleExt:
     b_blend = float(clip(b * 0.25, 0.0, 1.0)) if _on_exit_near_limit else b
     requested_curvature = predicted_curvature * b_blend + desired_curvature * (1.0 - b_blend)
     self._desired_curvature_last = desired_curvature
+    self.bp_predicted_curvature = predicted_curvature
+    self.bp_blend_used = b_blend
 
     if self.model is not None:
       self.lane_change = self.model.meta.laneChangeState in (1, 2, 3)
@@ -523,8 +569,29 @@ class LateralAngleExt:
     )
     self.high_gain_calc = interp(v_ego, [13.5, 26.82], [(1.30 * self.low_speed_curv_factor), (self.path_angle_gain_highC_highV * self.high_speed_curv_factor)])
 
+    # BluePilot: the curvature the gain is chosen from. Stock is the command itself. The smooth
+    # schedule (gain_schedule.py) always runs so its choice is published either way, but it only
+    # replaces the stock value when FordSmoothGainStep_ang is on, and never during a lane change,
+    # whose S-shaped plan would average out to "straight".
+    gain_curvature = abs(kappa_cmd)
+    try:
+      if not _gain_schedule_ticked_last:
+        self.gain_schedule.reset()
+      _ahead = None
+      if self.model is not None and len(self.model.orientationRate.z) >= 17:
+        _ahead = [float(k) for k in np.interp(
+          AHEAD_TIMES_S, ModelConstants.T_IDXS, np.array(self.model.orientationRate.z) / max(0.01, v_ego))]
+      self.bp_smooth_curvature = float(self.gain_schedule.update(kappa_cmd, _ahead))
+      self._gain_schedule_ticked = True
+      if self.smooth_gain_step and not self.lane_change:
+        gain_curvature = self.bp_smooth_curvature
+    except Exception:
+      gain_curvature = abs(kappa_cmd)   # any fault here falls back to stock
+    self.bp_gain_curvature = gain_curvature
+
     # As the curve gets bigger, we will need a little boost to the signal to to not understeer
-    self.curvature_factor = interp(abs(kappa_cmd), [0.0007, 0.001], [self.low_gain_calc, self.high_gain_calc])
+    self.curvature_factor = interp(gain_curvature, [0.0007, 0.001], [self.low_gain_calc, self.high_gain_calc])
+    self.bp_angle_gain = float(self.curvature_factor)
 
     path_angle_calc = kappa_cmd * v_ego * self.curvature_factor
     path_angle = path_angle_calc

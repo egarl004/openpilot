@@ -299,6 +299,32 @@ class CarStateExt:
 
     self.button_events = button_events
 
+  def update_pscm_telemetry(self, cp) -> None:
+    """BluePilot: the steering system's (PSCM) own status, straight off CAN, for controllerStateBP
+    and the tuner stream. Read-only: nothing in the car interface or the controllers uses it.
+    Deliberately not stored under the ``lat_ctl_lim_stat`` name lateral_angle_ext looks for --
+    that would start feeding LatCtlLim_D_Stat into the control path."""
+    if getattr(self, "_pscm_telemetry_unavailable", False):
+      return
+    try:
+      la = cp.vl["Lane_Assist_Data3_FD1"]
+      epas = cp.vl["EPAS_INFO"]
+      self.pscm_telemetry = {
+        "pscmLatCtlStat": int(la["LatCtlSte_D_Stat"]),        # 0 unavailable, 1 available, 2 in progress, 3 ramp out, 4 denied
+        "pscmLimStat": int(la["LatCtlLim_D_Stat"]),           # 0 not reached, 1 close, 2 reached, 3 limit with driver active
+        "pscmCapability": int(la["LatCtlCpblty_D_Stat"]),     # 0 none, 1 limited, 2 extended, 3 faulty
+        "pscmHandsOff": bool(la["LaHandsOff_B_Actl"]),
+        "pscmHandsOnConfident": bool(la["TjaHandsOnCnfdnc_B_Est"]),
+        "pscmActDeny": bool(la["LaActDeny_B_Actl"]),
+        "pscmActAvail": int(la["LaActAvail_D_Actl"]),
+        "epsMotorCurrent": float(epas["SteMdule_I_Est"]),     # A
+        "epsDriverActive": bool(epas["DrvSteActv_B_Stat"]),
+        "epsDriverTorque": float(epas["DrvSte_Tq_Actl"]),     # Nm
+      }
+    except Exception:
+      # Cars without Lane_Assist_Data3_FD1 (non CAN FD): stop trying.
+      self._pscm_telemetry_unavailable = True
+
   def update_car_state_bp(self, cp, cp_cam):
     """Build the carStateBP message for HEV/PHEV telemetry and brake light status.
 

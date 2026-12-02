@@ -32,8 +32,8 @@ enum Axis: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The channels the app asks the portal for. A device on older software only knows the first
-/// two and leaves the rest out of its hello line, which is how the app finds out.
+/// The channels the app asks the portal for. A device on older software knows fewer of them and
+/// leaves the rest out of its hello line, which is how the app finds out.
 enum StreamChannel {
     static let accelerometer = "accelerometer"
     static let gyroscope = "gyroscope"
@@ -49,8 +49,17 @@ enum StreamChannel {
     static let lead = "lead"
     static let plan = "plan"
     static let params = "params"
+    /// The lateral frame as sent to the steering system, and how angle mode arrived at it.
+    static let steer = "steer"
+    /// The steering system's own status, read back off CAN.
+    static let pscm = "pscm"
+    /// The device's running estimate of steering delay.
+    static let delay = "delay"
+    /// Body attitude and rates from the device's motion estimate.
+    static let pose = "pose"
 
-    static let all = [accelerometer, gyroscope, car, control, output, bp, model, lead, plan, params]
+    static let all = [accelerometer, gyroscope, car, control, output, bp, model, lead, plan, params,
+                      steer, pscm, delay, pose]
 }
 
 /// A line of the portal's `/api/sensors/stream` response

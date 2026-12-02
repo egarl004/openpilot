@@ -104,19 +104,111 @@ class TestControllerStateBPIsConsistent(unittest.TestCase):
     self.assertNotIn('_struct_channel("carState"', stream)
 
   def test_copying_car_state_fills_every_field(self):
-    namespace = {}
-    tree = ast.parse(_source("bluepilot", "selfdrive", "car", "bp_card_publisher.py"))
-    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_copy_car_state")
-    exec(compile(ast.Module(body=[func], type_ignores=[]), "bp_card_publisher.py", "exec"), namespace)
+    copy_car_state = self._function("_copy_car_state")
 
     class Anything:
       def __getattr__(self, name):
         return Anything() if name == "cruiseState" else 1.5
     out = type("Out", (), {})()
-    namespace["_copy_car_state"](out, Anything())
+    copy_car_state(out, Anything())
     self.assertEqual(set(vars(out)), {name for name in capnp_fields() if name.startswith("cs")})
     for name, value in vars(out).items():
       self.assertIs(type(value), bool if capnp_fields()[name][1] == "Bool" else float, name)
+
+  def _function(self, name):
+    """One function out of bp_card_publisher.py, without importing the module (it needs the device)."""
+    namespace = {}
+    tree = ast.parse(_source("bluepilot", "selfdrive", "car", "bp_card_publisher.py"))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+    exec(compile(ast.Module(body=[func], type_ignores=[]), "bp_card_publisher.py", "exec"), namespace)
+    return namespace[name]
+
+  def test_pscm_status_keys_are_real_fields(self):
+    # carstate_ext.py builds the dict, bp_card_publisher.py copies it by key, capnp stores it.
+    tree = ast.parse(_source("opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "carstate_ext.py"))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "update_pscm_telemetry")
+    produced = {key.value for key in next(n for n in ast.walk(func) if isinstance(n, ast.Dict)).keys}
+    stored = {name for name in capnp_fields() if name.startswith(("pscm", "eps"))}
+    self.assertEqual(produced, stored)
+    publisher = _source("bluepilot", "selfdrive", "car", "bp_card_publisher.py")
+    self.assertEqual(set(re.findall(r'pscm\["(\w+)"\]', publisher)), stored)
+    # Every signal it reads has to exist in the DBC, or the whole block silently switches itself off.
+    dbc = _source("opendbc_repo", "opendbc", "dbc", "ford_lincoln_base_pt.dbc")
+    carstate_ext = _source("opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "carstate_ext.py")
+    block = carstate_ext[carstate_ext.index("def update_pscm_telemetry"):carstate_ext.index("def update_car_state_bp")]
+    signals = re.findall(r'(?:la|epas)\["(\w+)"\]', block)
+    self.assertEqual(len(signals), len(stored))
+    for signal in signals:
+      self.assertRegex(dbc, rf"SG_ {signal} :", signal)
+
+  def test_pscm_status_reader_runs_and_gives_up_quietly(self):
+    namespace = {}
+    tree = ast.parse(_source("opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "carstate_ext.py"))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "update_pscm_telemetry")
+    exec(compile(ast.Module(body=[func], type_ignores=[]), "carstate_ext.py", "exec"), namespace)
+    update = namespace["update_pscm_telemetry"]
+
+    class Parser:
+      def __init__(self, vl):
+        self.vl = vl
+    lane_assist = {"LatCtlSte_D_Stat": 2.0, "LatCtlLim_D_Stat": 1.0, "LatCtlCpblty_D_Stat": 2.0, "LaHandsOff_B_Actl": 1.0,
+                   "TjaHandsOnCnfdnc_B_Est": 0.0, "LaActDeny_B_Actl": 0.0, "LaActAvail_D_Actl": 3.0}
+    epas = {"SteMdule_I_Est": 12.35, "DrvSteActv_B_Stat": 0.0, "DrvSte_Tq_Actl": -0.4375}
+
+    car_state = type("CarState", (), {})()
+    update(car_state, Parser({"Lane_Assist_Data3_FD1": lane_assist, "EPAS_INFO": epas}))
+    status = car_state.pscm_telemetry
+    self.assertEqual((status["pscmLatCtlStat"], status["pscmLimStat"], status["pscmHandsOff"], status["epsMotorCurrent"]), (2, 1, True, 12.35))
+    kinds = {"Bool": bool, "Float32": float, "UInt8": int}
+    for name, value in status.items():
+      self.assertIs(type(value), kinds[capnp_fields()[name][1]], name)
+    self.assertFalse(hasattr(car_state, "lat_ctl_lim_stat"))
+
+    # A car without the message: no exception, no status, and it stops looking.
+    other = type("CarState", (), {})()
+    update(other, Parser({"EPAS_INFO": epas}))
+    self.assertFalse(hasattr(other, "pscm_telemetry"))
+    self.assertTrue(other._pscm_telemetry_unavailable)
+    update(other, Parser({"Lane_Assist_Data3_FD1": lane_assist, "EPAS_INFO": epas}))
+    self.assertFalse(hasattr(other, "pscm_telemetry"))
+
+  def test_pscm_status_is_not_wired_into_control(self):
+    # lateral_angle_ext reads CS.lat_ctl_lim_stat if it exists. Telemetry must never create it.
+    carstate_ext = _source("opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "carstate_ext.py")
+    self.assertNotRegex(carstate_ext, r"self\.lat_ctl_lim_stat\s*=")
+
+  def test_lateral_telemetry_fills_every_field_with_the_right_type(self):
+    copy = self._function("_copy_lateral_telemetry")
+    # "ang" + capital: angleRateLimited is an older field with its own publisher line.
+    wanted = {name for name in capnp_fields() if re.match(r"latTx|ang[A-Z]|pscm|eps", name)}
+    pscm = {name: 1 for name in wanted if name.startswith(("pscm", "eps"))}
+    CC = type("CC", (), {"latTx": (True, 0.02, 0.0, 0.0, 0.0), "angDebug": (1e-3, 0.56, 9e-4, 8e-4, 1.1e-3, 0.25, 0.5)})()
+    CS = type("CS", (), {"pscm_telemetry": pscm})()
+    out = type("Out", (), {})()
+    copy(out, CC, CS)
+    self.assertEqual(set(vars(out)), wanted)
+    kinds = {"Bool": bool, "Float32": float, "UInt8": int}
+    for name, value in vars(out).items():
+      self.assertIs(type(value), kinds[capnp_fields()[name][1]], name)
+    self.assertEqual((out.latTxActive, out.latTxPathAngle, out.angGain, out.angLookupTime), (True, 0.02, 0.56, 0.25))
+
+  def test_lateral_telemetry_tolerates_a_controller_without_it(self):
+    # Other brands' controllers, the stock path, or a car without the PSCM message.
+    copy = self._function("_copy_lateral_telemetry")
+    out = type("Out", (), {})()
+    copy(out, object(), object())
+    self.assertEqual(vars(out), {})
+    CC = type("CC", (), {"latTx": (False, 0.0, 0.0, 1e-3, 0.0), "angDebug": None})()
+    copy(out, CC, type("CS", (), {"pscm_telemetry": None})())
+    self.assertEqual(set(vars(out)), {name for name in capnp_fields() if name.startswith("latTx")})
+
+  def test_out_of_range_status_cannot_overflow_its_field(self):
+    copy = self._function("_copy_lateral_telemetry")
+    pscm = {name: 1 for name in capnp_fields() if name.startswith(("pscm", "eps"))}
+    pscm.update(pscmLatCtlStat=999, pscmLimStat=-4)
+    out = type("Out", (), {})()
+    copy(out, object(), type("CS", (), {"pscm_telemetry": pscm})())
+    self.assertEqual((out.pscmLatCtlStat, out.pscmLimStat), (255, 0))
 
   @unittest.skipUnless(custom, "pycapnp is not installed")
   def test_real_schema_accepts_the_dataclass_defaults(self):

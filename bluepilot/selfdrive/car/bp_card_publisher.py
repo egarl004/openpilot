@@ -121,6 +121,9 @@ def _refresh_settings_cache() -> dict:
     "bmsBumpHoldEnabled":              _get_bool(p, "FordBumpHoldEnabled"),
     "bmsBumpHoldSensitivity":          _get_float(p, "FordBumpHoldThreshold", 3.0),
     "bmsBumpHoldTimeMs":               max(0, min(65535, int(_get_float(p, "FordBumpHoldTimeMs", 300.0)))),
+    # --- Optional angle tuning (app only) ---
+    "bmsSmoothGainStep":               _get_bool(p, "FordSmoothGainStep_ang"),
+    "bmsHighwayLookaheadMs":           _get_int(p, "FordHighwayLookaheadMs_ang", 0),
   }
 
 
@@ -142,6 +145,39 @@ def _copy_car_state(cs_bp, CS) -> None:
   cs_bp.csStandstill = bool(CS.standstill)
   cs_bp.csCruiseEnabled = bool(cruise.enabled)
   cs_bp.csCruiseSpeed = float(cruise.speed)
+
+
+def _copy_lateral_telemetry(cs_bp, CC, car_state) -> None:
+  """What the lateral code sent, how angle mode got there, and the PSCM's status -- see the
+  lat*/ang*/pscm*/eps* fields in custom.capnp ControllerStateBP."""
+  tx = getattr(CC, "latTx", None)
+  if tx is not None:
+    cs_bp.latTxActive = bool(tx[0])
+    cs_bp.latTxPathAngle = float(tx[1])
+    cs_bp.latTxPathOffset = float(tx[2])
+    cs_bp.latTxCurvature = float(tx[3])
+    cs_bp.latTxCurvatureRate = float(tx[4])
+  debug = getattr(CC, "angDebug", None)
+  if debug is not None:
+    cs_bp.angKappaCmd = float(debug[0])
+    cs_bp.angGain = float(debug[1])
+    cs_bp.angGainCurvature = float(debug[2])
+    cs_bp.angSmoothCurvature = float(debug[3])
+    cs_bp.angPredictedCurvature = float(debug[4])
+    cs_bp.angLookupTime = float(debug[5])
+    cs_bp.angBlend = float(debug[6])
+  pscm = getattr(car_state, "pscm_telemetry", None)
+  if pscm:
+    cs_bp.pscmLatCtlStat = max(0, min(255, int(pscm["pscmLatCtlStat"])))
+    cs_bp.pscmLimStat = max(0, min(255, int(pscm["pscmLimStat"])))
+    cs_bp.pscmCapability = max(0, min(255, int(pscm["pscmCapability"])))
+    cs_bp.pscmHandsOff = bool(pscm["pscmHandsOff"])
+    cs_bp.pscmHandsOnConfident = bool(pscm["pscmHandsOnConfident"])
+    cs_bp.pscmActDeny = bool(pscm["pscmActDeny"])
+    cs_bp.pscmActAvail = max(0, min(255, int(pscm["pscmActAvail"])))
+    cs_bp.epsMotorCurrent = float(pscm["epsMotorCurrent"])
+    cs_bp.epsDriverActive = bool(pscm["epsDriverActive"])
+    cs_bp.epsDriverTorque = float(pscm["epsDriverTorque"])
 
 
 def publish_controller_state_bp(CI, pm, CS=None):
@@ -173,6 +209,12 @@ def publish_controller_state_bp(CI, pm, CS=None):
         _copy_car_state(cs_bp, CS)
       except Exception:
         pass
+
+    # BluePilot: lateral frame as sent, angle-mode internals, PSCM status. Telemetry only.
+    try:
+      _copy_lateral_telemetry(cs_bp, CI.CC, CI.CS)
+    except Exception:
+      pass
 
     # BluePilot: settings snapshot -- refreshed at most every _SETTINGS_INTERVAL s so Params
     # reads don't add latency to every card.py tick.

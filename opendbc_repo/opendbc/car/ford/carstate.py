@@ -168,6 +168,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
 
     # BluePilot: HEV telemetry and brake light status (delegated to carstate_ext)
     self.car_state_bp_msg = CarStateExt.update_car_state_bp(self, cp, cp_cam)
+    # BluePilot: steering-system status for controllerStateBP (telemetry only)
+    CarStateExt.update_pscm_telemetry(self, cp)
     return ret, ret_sp
 
   @staticmethod

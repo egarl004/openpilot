@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 from bluepilot.backend.realtime import sensor_stream
 from bluepilot.backend.realtime.sensor_stream import (
-    CHANNELS, DEFAULT_FRAME_HZ, ENUM, FLAG, MAX_CONCURRENT_STREAMS, MAX_FRAME_HZ, MIN_FRAME_HZ,
+    CHANNELS, DEFAULT_FRAME_HZ, ENUM, FLAG, INT, MAX_CONCURRENT_STREAMS, MAX_FRAME_HZ, MIN_FRAME_HZ,
     CerealSensorSource, SharedSubscriptions, handle_sensor_stream, hello_line, parse_frame_hz, parse_services,
     run_stream, samples_line,
 )
@@ -312,6 +312,30 @@ class FakeEvent:
         setattr(self, service, sensor)
 
 
+class FakeStruct:
+    """A cereal event whose every field reads 0, for channels built from attribute paths."""
+
+    def __init__(self, t):
+        self.logMonoTime = int(round(t * 1e9))
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _Zero()
+
+
+class _Zero(float):
+    """0.0 that is also a struct of zeros: any attribute of it is another one."""
+
+    def __new__(cls):
+        return super().__new__(cls, 0.0)
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _Zero()
+
+
 class TestSharedSubscriptions(unittest.TestCase):
     """msgq never frees a subscriber slot, so the portal must hold one per service, however many clients come and go."""
 
@@ -389,6 +413,31 @@ class TestSharedSubscriptions(unittest.TestCase):
         messaging.queues["accelerometer"] = [FakeEvent("accelerometer", 1.01)]
         self.assertEqual([c for c, _ in source.poll()], ["accelerometer"], "and it is not retried or logged again")
 
+    def test_twenty_hz_values_are_sent_once_not_five_times(self):
+        # controllerStateBP repeats the 20 Hz lateral values in every 100 Hz message.
+        self.assertEqual((CHANNELS["steer"].every, CHANNELS["pscm"].every, CHANNELS["bp"].every), (5, 5, 1))
+        messaging = FakeMessaging()
+        shared = SharedSubscriptions(messaging)
+        a = CerealSensorSource(["steer", "bp"], shared)
+        b = CerealSensorSource(["steer"], shared)
+
+        messaging.queues["controllerStateBP"] = [FakeStruct(t / 100) for t in range(1, 24)]   # 23 messages
+        rows = a.poll()
+        self.assertEqual(sum(1 for c, _ in rows if c == "bp"), 23)
+        self.assertEqual([round(v[0], 2) for c, v in rows if c == "steer"], [0.05, 0.10, 0.15, 0.20])
+        self.assertEqual([round(v[0], 2) for _, v in b.poll()], [0.05, 0.10, 0.15, 0.20], "every client gets the same rows")
+
+        # The count carries across polls: two more messages complete the next group of five.
+        messaging.queues["controllerStateBP"] = [FakeStruct(0.24), FakeStruct(0.25), FakeStruct(0.26)]
+        self.assertEqual([round(v[0], 2) for c, v in a.poll() if c == "steer"], [0.25])
+
+    def test_new_channels_do_not_add_a_subscription_to_a_crowded_service(self):
+        services = {name: channel.service for name, channel in CHANNELS.items()}
+        self.assertEqual(services["steer"], "controllerStateBP")
+        self.assertEqual(services["pscm"], "controllerStateBP")
+        self.assertEqual(services["delay"], "liveDelay")
+        self.assertEqual(services["pose"], "livePose")
+
     def test_closed_client_gets_nothing(self):
         shared = SharedSubscriptions(FakeMessaging())
         source = CerealSensorSource(["accelerometer"], shared)
@@ -414,6 +463,8 @@ class TestAgainstRealMessages(unittest.TestCase):
                     value, wire = (i % 2 == 0), (1 if i % 2 == 0 else 0)
                 elif kind is ENUM:
                     value, wire = 1, 1
+                elif kind is INT:
+                    value = wire = i + 1
                 else:
                     value = wire = round(0.5 + i * 0.25, kind)
                 _set_path(struct, path, value)
@@ -471,7 +522,7 @@ def _channel_specs():
         rows = []
         for row in value.args[1].elts:
             column, path, unit, kind = row.elts
-            kind = kind.value if isinstance(kind, ast.Constant) else {"FLAG": FLAG, "ENUM": ENUM}[kind.id]
+            kind = kind.value if isinstance(kind, ast.Constant) else {"FLAG": FLAG, "ENUM": ENUM, "INT": INT}[kind.id]
             rows.append((column.value, path.value, unit.value, kind))
         specs[key.value] = rows
     return specs

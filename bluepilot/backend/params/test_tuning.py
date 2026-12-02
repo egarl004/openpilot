@@ -70,6 +70,7 @@ class TestDescribe(unittest.TestCase):
         for section in tuning.describe(FakeParams())["sections"]:
             for item in section["items"]:
                 self.assertNotIn("storage", item)
+                self.assertNotIn("appOnly", item)
 
 
 class TestSetValue(unittest.TestCase):
@@ -185,11 +186,38 @@ class TestSchemaConsistency(unittest.TestCase):
         on_device = {m[0]: tuple(float(x) for x in m[1:]) for m in pattern.findall(source)}
         checked = 0
         for key, item in tuning.ITEMS.items():
+            if item.get("appOnly"):
+                self.assertNotIn(f'"{key}"', source, f"{key} is marked app-only but the on-device menu uses it")
+                continue
             if item["type"] in ("int", "float"):
                 self.assertIn(key, on_device, f"{key} has no stepper in the on-device menu")
                 self.assertEqual(on_device[key], (float(item["min"]), float(item["max"]), float(item["step"])), key)
                 checked += 1
         self.assertGreaterEqual(checked, 14)
+
+    def test_app_only_controls_match_the_code_that_reads_them(self):
+        # No on-device menu to agree with, so their limits are checked against the controller instead.
+        import importlib.util
+        path = os.path.join(REPO, "opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "gain_schedule.py")
+        spec = importlib.util.spec_from_file_location("gain_schedule", path)
+        gain_schedule = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gain_schedule)
+
+        app_only = {key for key, item in tuning.ITEMS.items() if item.get("appOnly")}
+        self.assertEqual(app_only, {"FordSmoothGainStep_ang", "FordHighwayLookaheadMs_ang"})
+        lookahead = tuning.ITEMS["FordHighwayLookaheadMs_ang"]
+        self.assertEqual((lookahead["min"], lookahead["max"]), (0, gain_schedule.LOOKAHEAD_MAX_MS))
+        self.assertEqual(gain_schedule.sanitize_lookahead_ms(lookahead["max"]), lookahead["max"])
+
+        with open(os.path.join(REPO, "common", "params_keys.h")) as f:
+            defaults = dict(re.findall(r'\{"(\w+)",\s*\{[^,]+,\s*\w+,\s*"([^"]*)"', f.read()))
+        self.assertEqual(defaults["FordSmoothGainStep_ang"], "0", "must ship switched off")
+        self.assertEqual(defaults["FordHighwayLookaheadMs_ang"], "0", "must ship at stock")
+
+        with open(os.path.join(REPO, "opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "lateral_angle_ext.py")) as f:
+            reader = f.read()
+        for key in app_only:
+            self.assertIn(f'"{key}"', reader, f"nothing reads {key}")
 
     def test_bump_hold_limits_match_the_controller(self):
         import importlib.util

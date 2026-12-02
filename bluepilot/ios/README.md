@@ -8,10 +8,10 @@ It has three tabs:
 - **Sensors**: three status tiles (hands on the wheel, self-driving, bump hold) and a live
   graph of the accelerometer (104 samples per second), as raw X/Y/Z, as X/Y/Z with gravity
   removed, or as the single "jolt" number bump hold reacts to.
-- **Tuning**: sliders and switches for the lateral tuning settings, including bump hold.
-  Changes are written to the comma 3X as you make them.
-- **Events**: the 10-second clips saved with **Mark Event**, each with a name, a preview,
-  and a file you can share.
+- **Tuning**: sliders and switches for the lateral tuning settings, including bump hold and
+  an Experimental section. Changes are written to the comma 3X as you make them.
+- **Events**: the clips saved with **Mark Event**, each with a name, a preview, and a file
+  you can share.
 
 **Mark Event** sits above the tab bar on every tab.
 
@@ -91,13 +91,14 @@ the driving code acts on.
 ## Event clips
 
 Tap **Mark Event** when the car does something worth a closer look. The app saves what
-the comma 3X streamed for the 5 seconds before the tap and the 5 seconds after, then asks
+the comma 3X streamed in the lead-in before the tap and the 5 seconds after, then asks
 what it was: **Ping-ponging**, **Lateral rolling**, or **Other** with your own words. You
 can skip that and name it later from the Events tab.
 
-The lead-in only exists while the app is open and connected, so keep it running while you
-drive. A clip that came up short (pressed just after connecting, or the connection dropped)
-is still saved and marked partial.
+The lead-in is 10 seconds unless you pick 5 or 15 at the top of the Events tab. It only
+exists while the app is open and connected, so keep it running while you drive. A clip
+that came up short (pressed just after connecting, or the connection dropped) is still
+saved and marked partial.
 
 Each clip is one JSON file with every channel at full rate:
 
@@ -112,6 +113,10 @@ Each clip is one JSON file with every channel at full rate:
 | `lead` | 20 Hz | lead car distance and relative speed |
 | `plan` | 20 Hz | target acceleration |
 | `params` | 20 Hz | road roll, steering angle offset, steer ratio, tire stiffness |
+| `steer` | 20 Hz | the steering frame as sent (path angle, path offset, curvature, curvature rate) and, in Angle mode, the curvature it came from, the gain applied, what that gain was chosen from, the model's predicted curvature and lookup time |
+| `pscm` | 20 Hz | the steering system's own status off CAN: control state, limit state, hands-off flag, motor current, driver torque |
+| `delay` | 4 Hz | the 3X's running estimate of steering delay |
+| `pose` | 20 Hz | body roll and pitch, their rates, yaw rate and acceleration from the 3X's motion estimate |
 
 Every channel lists its column names and units, every row starts with `t` (seconds on the
 device's clock), and `markerT` is the tap on that same clock. The file also records the
@@ -119,6 +124,25 @@ lateral tuning settings as they were at the tap.
 
 To get clips off the phone, use **Share File** on a clip or **Share All** in the Events
 tab (AirDrop, Save to Files, Mail), or open the Files app: On My iPhone › BP Tuner › Events.
+
+## Experimental tuning (Angle mode)
+
+Two controls at the bottom of the Tuning tab. They exist only in the app, not on the comma
+3X's own menu, and off and 0 are exactly the stock behavior.
+
+- **Smooth Gain Step**: Angle mode passes a smaller share of the steering request on
+  highway straights (High Speed Low Curve Factor) than in curves (High Speed Adjustment
+  Factor), switching between the two as the request crosses a narrow band. With this on,
+  that choice follows how curved the road is over the next two seconds instead of the
+  instant request, so a request that swings back and forth no longer flips the gain with
+  it. It does not apply during a lane change.
+- **Highway Lookahead**: 0 to 150 ms added to how far ahead the steering request reads the
+  model's plan. Full effect above 55 mph, none below 25 mph.
+
+The `steer` channel records what Smooth Gain Step would have chosen (`smoothCurvature`)
+next to what was actually used (`gainCurvature`) whether or not the switch is on, so a
+clip taken with it off shows what it would have done. The logic is in
+`opendbc_repo/opendbc/sunnypilot/car/ford/gain_schedule.py`.
 
 ## Bump hold
 
@@ -147,12 +171,13 @@ python3 -m unittest bluepilot.backend.realtime.test_sensor_stream bluepilot.back
 ```
 
 ```bash
-cd opendbc_repo && python3 -m unittest opendbc.sunnypilot.car.ford.tests.test_bump_hold
+cd opendbc_repo && python3 -m unittest opendbc.sunnypilot.car.ford.tests.test_bump_hold opendbc.sunnypilot.car.ford.tests.test_gain_schedule
 ```
 
 With `pycapnp` installed, the first command also checks every stream column against the
 real cereal schema; without it those tests are skipped.
 
 For checking the recording flow in the Simulator without touching the screen, debug builds
-accept `-debugMarkAfter <seconds>` (presses Mark Event that long after data starts) and
-`-debugOpenNewestEvent YES` (opens the newest clip).
+accept `-debugMarkAfter <seconds>` (presses Mark Event that long after data starts),
+`-debugOpenNewestEvent YES` (opens the newest clip) and `-debugTuningScrollTo <control key>`
+(opens the Tuning list at that control).

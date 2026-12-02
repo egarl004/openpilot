@@ -29,6 +29,11 @@ struct ClipSeries: Identifiable {
             return (left + right) / 2
         })
         add("Acceleration", "m/s²", clip.points(StreamChannel.car) { $0("aEgo") })
+        // Angle mode: the share of the steering request that was passed on.
+        add("Steering gain", "share of request", clip.points(StreamChannel.steer) { value in
+            guard value("txActive") == 1, let gain = value("gain"), gain > 0 else { return nil }
+            return gain
+        })
         if out.isEmpty {
             // Older device software only streams the IMU.
             add("Accelerometer Z", "m/s²", clip.points(StreamChannel.accelerometer) { $0("z") })

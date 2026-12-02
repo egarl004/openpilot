@@ -8,7 +8,8 @@ wire formats cannot drift from the real thing:
   GET  /api/sensors/stream   a made-up highway drive (realtime/sensor_stream.py): road noise and a
                              bump every 4 s, a gentle left-right weave, hands on the wheel for
                              4 s in every 30, self-driving off for 8 s in every 60. Bump hold
-                             runs the car's real logic against the settings below.
+                             and the angle-mode gain choice run the car's real logic against
+                             the settings below.
   GET  /api/tuning           lateral tuning controls (params/tuning.py), held in memory
   POST /api/tuning/set
 
@@ -37,6 +38,7 @@ sys.path.insert(0, os.path.join(REPO, "opendbc_repo"))
 from bluepilot.backend.params import tuning  # noqa: E402
 from bluepilot.backend.realtime.sensor_stream import CHANNELS, handle_sensor_stream  # noqa: E402
 from opendbc.sunnypilot.car.ford.bump_hold import BumpHold  # noqa: E402
+from opendbc.sunnypilot.car.ford.gain_schedule import AHEAD_TIMES_S, GainSchedule, highway_lookahead_s  # noqa: E402
 
 GRAVITY = 9.81
 LATERAL_STEP_S = 0.05   # the car controller's 20 Hz lateral tick
@@ -100,6 +102,8 @@ class SyntheticSensorSource:
         self._hold = BumpHold(LATERAL_STEP_S)
         self._holding = False
         self._level = 0.0
+        self._gain_schedule = GainSchedule(LATERAL_STEP_S)
+        self._slow_ticks = 0
 
     def _noise(self, sigma):
         return self._rng.gauss(0, sigma)
@@ -151,7 +155,41 @@ class SyntheticSensorSource:
             out.append(("bp", (t, self._holding, self._level, 0.1 + 0.05 * abs(sin(2 * pi * 0.45 * t)),
                                False, False, False, False, False, mode)))
 
+    def _setting(self, key, default):
+        value = self._params.get(key) if self._params is not None else None
+        return default if value is None else value
+
+    def _steer_row(self, t):
+        """The angle-mode gain choice, worked out the way lateral_angle_ext.py does (Ranger tune)."""
+        v, engaged = Drive.v_ego(t), Drive.engaged(t)
+        kappa = Drive.curvature(t + 0.1)
+        share = min(max((v - 13.5) / (26.82 - 13.5), 0.0), 1.0)
+        low = 1.0 + share * (0.95 * self._setting("FordHighSpeedDampening_ang", 1.0) - 1.0)
+        high_slow = 1.30 * self._setting("FordLowSpeedFactor_ang", 1.0)
+        high = high_slow + share * (0.95 * self._setting("FordHighSpeedFactor_ang", 1.0) - high_slow)
+        smooth = self._gain_schedule.update(kappa, [Drive.curvature(t + a) for a in AHEAD_TIMES_S])
+        used = smooth if self._setting("FordSmoothGainStep_ang", False) else abs(kappa)
+        gain = low + (high - low) * min(max((used - 0.0007) / 0.0003, 0.0), 1.0)
+        lookup = 0.20 + highway_lookahead_s(self._setting("FordHighwayLookaheadMs_ang", 0), v)
+        return (t, engaged, kappa * v * gain if engaged else 0.0, 0.0, 0.0, 0.0, kappa, gain, used, smooth,
+                Drive.curvature(t + lookup), lookup, 0.5)
+
     def _slow(self, t, out):
+        self._slow_ticks += 1
+        steer = self._steer_row(t)   # every tick, so the schedule's averages keep running
+        if "steer" in self._services:
+            out.append(("steer", steer))
+        if "pscm" in self._services:
+            hands_on, engaged = Drive.hands_on(t), Drive.engaged(t)
+            torque = 1.6 * sin(2 * pi * 0.8 * t) if hands_on else 0.0
+            out.append(("pscm", (t, 2 if engaged else 1, 0, 2, not hands_on, hands_on, False, 3,
+                                 4.0 * Drive.steering_rate_deg(t) / 10.0, hands_on, torque)))
+        if "delay" in self._services and self._slow_ticks % 5 == 0:   # liveDelay is a 4 Hz service
+            out.append(("delay", (t, 0.25, 0.248, 1, 100)))
+        if "pose" in self._services:
+            lateral = Drive.v_ego(t) ** 2 * Drive.curvature(t)
+            out.append(("pose", (t, 0.012 * lateral, -0.02, 0.012 * 2 * pi * 0.45 * Drive.v_ego(t) ** 2 * Drive.curvature(t + 0.55),
+                                 0.0, Drive.v_ego(t) * Drive.curvature(t), Drive.a_ego(t), lateral, 0.0)))
         if "model" in self._services:
             offset = 0.25 * sin(2 * pi * 0.45 * t - 1.2)
             out.append(("model", (t, -1.85 + offset, 1.85 + offset, 0.92, 0.88,

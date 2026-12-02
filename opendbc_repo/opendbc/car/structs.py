@@ -262,6 +262,31 @@ class ControllerStateBP:
   csStandstill: bool = False
   csCruiseEnabled: bool = False
   csCruiseSpeed: float = 0.0
+  # --- lateral frame as sent, angle-mode internals, PSCM status (see custom.capnp) ---
+  latTxActive: bool = False
+  latTxPathAngle: float = 0.0
+  latTxPathOffset: float = 0.0
+  latTxCurvature: float = 0.0
+  latTxCurvatureRate: float = 0.0
+  angKappaCmd: float = 0.0
+  angGain: float = 0.0
+  angGainCurvature: float = 0.0
+  angSmoothCurvature: float = 0.0
+  angPredictedCurvature: float = 0.0
+  angLookupTime: float = 0.0
+  angBlend: float = 0.0
+  pscmLatCtlStat: int = 0
+  pscmLimStat: int = 0
+  pscmCapability: int = 0
+  pscmHandsOff: bool = False
+  pscmHandsOnConfident: bool = False
+  pscmActDeny: bool = False
+  pscmActAvail: int = 0
+  epsMotorCurrent: float = 0.0
+  epsDriverActive: bool = False
+  epsDriverTorque: float = 0.0
+  bmsSmoothGainStep: bool = False
+  bmsHighwayLookaheadMs: int = 0
   # --- Lateral mode the car controller actually ran (not the param) ---
   activeLateralMode: 'ControllerStateBP.LateralMode' = field(default_factory=lambda: ControllerStateBP.LateralMode.openpilot)
 

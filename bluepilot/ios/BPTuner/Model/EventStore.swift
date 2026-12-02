@@ -3,13 +3,14 @@ import Observation
 
 /// Records event clips and keeps the list of saved ones.
 ///
-/// Pressing "Mark Event" saves what the stream delivered in the 5 seconds before the press
-/// and the 5 seconds after. The lead-in is already in memory, because the stream keeps the
-/// last several seconds of every channel; the store then waits for the rest to arrive.
+/// Pressing "Mark Event" saves what the stream delivered in the seconds before the press (the
+/// lead-in, 5 to 15 s) and the 5 seconds after. The lead-in is already in memory, because the
+/// stream keeps the last several seconds of every channel; the store then waits for the rest.
 @MainActor
 @Observable
 final class EventStore {
-    static let preSeconds = 5.0
+    static let leadInOptions: [Double] = [5, 10, 15]
+    static let leadInDefaultsKey = "clipLeadInSeconds"
     static let postSeconds = 5.0
     /// How much longer than `postSeconds` to wait for the device before saving what there is.
     static let patience = 3.0
@@ -18,6 +19,8 @@ final class EventStore {
         /// When the button was pressed, for the countdown.
         var started: Date
         var markerT: Double
+        /// The lead-in setting at the press; changing it mid-recording doesn't affect this clip.
+        var preSeconds: Double
     }
 
     /// Saved clips, newest first.
@@ -28,12 +31,19 @@ final class EventStore {
     /// naming sheet for it.
     var needsLabel: EventSummary?
     private(set) var lastError: String?
+    /// Seconds saved before each press. One of `leadInOptions`.
+    var leadIn: Double {
+        didSet { UserDefaults.standard.set(leadIn, forKey: Self.leadInDefaultsKey) }
+    }
 
     let directory: URL
 
     init(directory: URL? = nil) {
         self.directory = directory
             ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Events")
+        let stored = UserDefaults.standard.double(forKey: Self.leadInDefaultsKey)
+        // Ten seconds unless the driver chose otherwise: what starts an event is often well before the press.
+        leadIn = Self.leadInOptions.contains(stored) ? stored : 10
     }
 
     var isRecording: Bool { capture != nil }
@@ -47,7 +57,7 @@ final class EventStore {
     func mark(stream: SensorStream, tuning: TuningStore, now: Date = .now) {
         guard capture == nil, let markerT = stream.latestDeviceTime else { return }
         lastError = nil
-        let capture = Capture(started: now, markerT: markerT)
+        let capture = Capture(started: now, markerT: markerT, preSeconds: leadIn)
         self.capture = capture
         // Settings can be changed while the rest records, so take them at the press.
         let settings = tuning.values
@@ -63,7 +73,7 @@ final class EventStore {
 
     private func finish(_ capture: Capture, stream: SensorStream, tuning: [String: TuningValue]) async {
         defer { self.capture = nil }
-        let from = capture.markerT - Self.preSeconds
+        let from = capture.markerT - capture.preSeconds
         let to = capture.markerT + Self.postSeconds
 
         var channels: [String: EventClip.Channel] = [:]
@@ -82,7 +92,7 @@ final class EventStore {
 
         let clip = EventClip(createdAt: capture.started,
                              markerT: capture.markerT,
-                             preSeconds: Self.preSeconds,
+                             preSeconds: capture.preSeconds,
                              postSeconds: Self.postSeconds,
                              capturedBefore: max(0, capture.markerT - first),
                              capturedAfter: max(0, last - capture.markerT),

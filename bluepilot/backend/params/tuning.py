@@ -11,6 +11,8 @@ device's own settings screen allows.
 
 The list mirrors the Lateral Tuning section of the on-device menu
 (selfdrive/ui/bp/layouts/settings/bluepilot.py). Keep ranges and steps identical in both places.
+Controls marked app_only are the exception: they are experiments offered through the app alone,
+and their limits come from the code that reads them instead.
 """
 
 import math
@@ -19,15 +21,15 @@ from typing import Any, Dict, List, Optional, Tuple
 SCHEMA_VERSION = 1
 
 
-def _toggle(key, title, detail, enabled_when=None, storage="bool"):
+def _toggle(key, title, detail, enabled_when=None, storage="bool", app_only=False):
     return {"key": key, "title": title, "detail": detail, "type": "bool", "storage": storage,
-            "enabledWhen": enabled_when or {}}
+            "enabledWhen": enabled_when or {}, "appOnly": app_only}
 
 
-def _number(key, title, detail, minimum, maximum, step, unit="", enabled_when=None, integer=False):
+def _number(key, title, detail, minimum, maximum, step, unit="", enabled_when=None, integer=False, app_only=False):
     return {"key": key, "title": title, "detail": detail, "type": "int" if integer else "float",
             "storage": "int" if integer else "float", "min": minimum, "max": maximum, "step": step,
-            "unit": unit, "enabledWhen": enabled_when or {}}
+            "unit": unit, "enabledWhen": enabled_when or {}, "appOnly": app_only}
 
 
 def _choice(key, title, detail, options, enabled_when=None):
@@ -132,6 +134,21 @@ SECTIONS: List[Dict[str, Any]] = [
                     0.0, 1.0, 0.05, enabled_when={"enable_lane_positioning_ang": True}),
         ],
     },
+    {
+        "id": "angle_experimental",
+        "title": "Experimental",
+        "footer": "Off and 0 are stock behavior. Used while Primary Control Variable is Angle. "
+                  "Change one at a time and drive carefully the first time.",
+        "enabledWhen": ANGLE,
+        "items": [
+            _toggle("FordSmoothGainStep_ang", "Smooth Gain Step",
+                    "Choose the straight-versus-curve gain from how curved the road is over the next "
+                    "two seconds, not from the instant steering request.", app_only=True),
+            _number("FordHighwayLookaheadMs_ang", "Highway Lookahead",
+                    "Extra time the steering request looks ahead above 55 mph, fading out by 25 mph.",
+                    0, 150, 10, unit="ms", integer=True, app_only=True),
+        ],
+    },
 ]
 
 ITEMS: Dict[str, Dict[str, Any]] = {item["key"]: item for section in SECTIONS for item in section["items"]}
@@ -176,7 +193,7 @@ def describe(params) -> Dict[str, Any]:
     for section in SECTIONS:
         items = []
         for item in section["items"]:
-            entry = {k: v for k, v in item.items() if k != "storage"}
+            entry = {k: v for k, v in item.items() if k not in ("storage", "appOnly")}
             entry["value"] = read_value(params, item)
             items.append(entry)
         sections.append({"id": section["id"], "title": section["title"], "footer": section.get("footer", ""),

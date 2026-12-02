@@ -79,6 +79,11 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHold
     LateralCurvExt.__init__(self, CP, CP_SP)
     LateralAngleExt.__init__(self, CP, CP_SP)
     BumpHoldExt.__init__(self, CP, CP_SP)
+    # BluePilot: last lateral frame as sent (active, path_angle, path_offset, curvature,
+    # curvature_rate) and, in angle mode, LateralAngleExt.angle_debug(). Published in
+    # controllerStateBP for the tuner stream; nothing reads these back.
+    self.latTx = (False, 0.0, 0.0, 0.0, 0.0)
+    self.angDebug = None
     LongitudinalExt.__init__(self, CP, CP_SP)
     HudExt.__init__(self, CP, CP_SP)
     # ICBM: base class sets state used at runtime, init for robustness
@@ -168,6 +173,9 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHold
           can_sends.append(fordcan.create_lat_ctl2_msg(self.packer, self.CAN, mode, 0., 0., -self.apply_curvature_last, 0., counter))
         else:
           can_sends.append(fordcan.create_lat_ctl_msg(self.packer, self.CAN, CC.latActive, 0., 0., -self.apply_curvature_last, 0.))
+        # BluePilot: telemetry of the frame just sent (see __init__).
+        self.latTx = (bool(CC.latActive), 0.0, 0.0, float(self.apply_curvature_last), 0.0)
+        self.angDebug = None
       else:
         # BluePilot: select the BP lateral strategy by primary control variable.
         #   1 (angle)     -> LateralAngleExt: κ → path_angle (c1), apply_curvature held at 0.
@@ -223,6 +231,11 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHold
             self.packer, self.CAN, lat_active, lat.ramp_type, lat.precision_type,
             -lat.path_offset, -lat.path_angle, -lat.apply_curvature, -lat.curvature_rate
           ))
+        # BluePilot: telemetry of the frame just sent (see __init__), in the lateral code's own
+        # sign convention (the wire carries the negatives).
+        self.latTx = (bool(lat_active), float(lat.path_angle), float(lat.path_offset),
+                      float(lat.apply_curvature), float(lat.curvature_rate))
+        self.angDebug = LateralAngleExt.angle_debug(self) if (_angle_mode and lat_active) else None
 
     # send lka msg at 33Hz
     if (self.frame % CarControllerParams.LKA_STEP) == 0:

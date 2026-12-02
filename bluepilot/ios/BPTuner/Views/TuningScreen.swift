@@ -37,6 +37,21 @@ struct TuningScreen: View {
     }
 
     private var controls: some View {
+        ScrollViewReader { proxy in
+            controlList
+                #if DEBUG
+                // `-debugTuningScrollTo <control key>` opens the list at that control, for checking
+                // sections further down without touching the screen.
+                .task(id: store.sections.count) {
+                    guard let key = UserDefaults.standard.string(forKey: "debugTuningScrollTo"), !store.sections.isEmpty else { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    proxy.scrollTo(key, anchor: .center)
+                }
+                #endif
+        }
+    }
+
+    private var controlList: some View {
         List {
             if case .failed(let message) = store.phase {
                 Section {
@@ -52,6 +67,7 @@ struct TuningScreen: View {
                 Section {
                     ForEach(section.items) { item in
                         TuningRow(item: item, store: store, isEnabled: store.isEnabled(item, in: section))
+                            .id(item.key)
                     }
                 } header: {
                     Text(section.title)
