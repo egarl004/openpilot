@@ -7,7 +7,7 @@ struct ConnectionSheet: View {
     @FocusState private var addressFocused: Bool
 
     private var isValid: Bool {
-        SensorStream.streamURL(for: address) != nil
+        DeviceAddress.isValid(address)
     }
 
     var body: some View {
@@ -27,7 +27,7 @@ struct ConnectionSheet: View {
                     Text("""
                     On the comma 3X, turn on Enable Web Routes Server. The screen then shows the address \
                     to use. Your phone and the comma 3X must be on the same Wi-Fi network or hotspot. \
-                    Port \(String(SensorStream.defaultPort)) is assumed unless you add one.
+                    Port \(String(DeviceAddress.defaultPort)) is assumed unless you add one.
                     """)
                 }
             }

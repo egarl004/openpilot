@@ -17,7 +17,6 @@ final class SensorStream {
     }
 
     static let hostDefaultsKey = "deviceHost"
-    static let defaultPort = 8088
 
     private(set) var phase: Phase = .idle
     /// Samples per second actually received, measured over the last second.
@@ -71,22 +70,7 @@ final class SensorStream {
     }
 
     static func streamURL(for input: String) -> URL? {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if !text.contains("://") {
-            text = "http://" + text
-        }
-        guard var components = URLComponents(string: text),
-              let scheme = components.scheme, scheme == "http" || scheme == "https",
-              let hostName = components.host, !hostName.isEmpty
-        else { return nil }
-        if components.port == nil {
-            components.port = defaultPort
-        }
-        components.path = "/api/sensors/stream"
-        components.query = nil
-        components.fragment = nil
-        return components.url
+        DeviceAddress.url(for: input, path: "/api/sensors/stream")
     }
 
     // MARK: - Connection
@@ -200,21 +184,8 @@ final class SensorStream {
             return "Something answered at that address, but it isn't the BluePilot portal."
         case StreamError.unsupportedVersion(let version):
             return "The device speaks stream version \(version); this app needs version \(SensorMessage.supportedVersion)."
-        case let urlError as URLError:
-            switch urlError.code {
-            case .timedOut:
-                return "No response. Check the address and that the phone and comma 3X are on the same network."
-            case .cannotConnectToHost:
-                return "Connection refused. Turn on Enable Web Routes Server on the comma 3X."
-            case .cannotFindHost, .dnsLookupFailed:
-                return "Can't find a device at that address."
-            case .notConnectedToInternet, .networkConnectionLost:
-                return "Network connection lost."
-            default:
-                return urlError.localizedDescription
-            }
         default:
-            return error.localizedDescription
+            return DeviceAddress.describe(error)
         }
     }
 }

@@ -2,9 +2,12 @@
 """
 Stand-in for the BluePilot portal, for developing the iOS app without a comma 3X.
 
-Serves GET /api/sensors/stream with synthetic accelerometer data using the same
-stream code the device runs (bluepilot/backend/realtime/sensor_stream.py), so
-the wire format cannot drift from the real thing.
+Serves the endpoints the app uses, through the same code the device runs, so the
+wire formats cannot drift from the real thing:
+
+  GET  /api/sensors/stream   synthetic accelerometer data (realtime/sensor_stream.py)
+  GET  /api/tuning           lateral tuning controls (params/tuning.py), held in memory
+  POST /api/tuning/set
 
   python3 bluepilot/ios/tools/mock_portal.py              # car "on", bumps every few seconds
   python3 bluepilot/ios/tools/mock_portal.py --offroad    # stream open, sensord "not running"
@@ -13,9 +16,11 @@ The iOS Simulator reaches this at 127.0.0.1:8088.
 """
 
 import argparse
+import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,7 +28,10 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
+from bluepilot.backend.params import tuning  # noqa: E402
 from bluepilot.backend.realtime.sensor_stream import handle_sensor_stream  # noqa: E402
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 SAMPLE_HZ = 104.0
 GRAVITY = 9.81
@@ -84,7 +92,33 @@ class SilentSensorSource:
         pass
 
 
+class MemoryParams:
+    """In-memory stand-in for openpilot Params, seeded with the real defaults from params_keys.h."""
+
+    def __init__(self):
+        with open(os.path.join(REPO, "common", "params_keys.h")) as f:
+            defaults = dict(re.findall(r'\{"(\w+)",\s*\{[^,]+,\s*\w+,\s*"([^"]*)"', f.read()))
+        self._values = {}
+        for key, item in tuning.ITEMS.items():
+            raw = defaults.get(key, "0")
+            self._values[key] = raw == "1" if item["storage"] == "bool" else float(raw)
+
+    def get_bool(self, key):
+        return bool(self._values.get(key, False))
+
+    def get(self, key, return_default=False):
+        return self._values.get(key)
+
+    def put(self, key, value):
+        self._values[key] = value
+
+    def put_bool(self, key, value):
+        self._values[key] = bool(value)
+
+
 def make_handler(offroad):
+    params = MemoryParams()
+
     class MockPortalHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
@@ -100,8 +134,33 @@ def make_handler(offroad):
                     is_onroad=lambda: not offroad,
                     source_factory=SilentSensorSource if offroad else SyntheticSensorSource,
                 )
+            elif parsed.path == "/api/tuning":
+                self.send_json(tuning.describe(params))
             else:
                 self.send_error(404)
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/api/tuning/set":
+                self.send_error(404)
+                return
+            try:
+                data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if not isinstance(data, dict):
+                    raise ValueError
+            except ValueError:
+                self.send_json({"success": False, "error": "Invalid JSON in request body"}, 400)
+                return
+            body, status = tuning.set_value(params, data.get("key"), data.get("value"))
+            self.send_json(body, status)
+
+        def send_json(self, body, status=200):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(data)
 
     return MockPortalHandler
 

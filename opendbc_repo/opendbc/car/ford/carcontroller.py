@@ -11,6 +11,7 @@ from openpilot.common.params import Params
 # BluePilot: extension imports for lateral, longitudinal, and HUD control
 from opendbc.sunnypilot.car.ford.lateral_curv_ext import LateralCurvExt, PrimaryLateralControl
 from opendbc.sunnypilot.car.ford.lateral_angle_ext import LateralAngleExt
+from opendbc.sunnypilot.car.ford.bump_hold_ext import BumpHoldExt
 from opendbc.sunnypilot.car.ford.longitudinal_ext import LongitudinalExt
 from opendbc.sunnypilot.car.ford.hud_ext import HudExt
 from opendbc.sunnypilot.car.ford import fordcan_ext
@@ -70,13 +71,14 @@ def apply_creep_compensation(accel: float, v_ego: float) -> float:
 # and ICBM for 4-signal lateral control (curvature- or angle-primary), follow-aware longitudinal,
 # and enhanced HUD messaging.
 # Init order: CarControllerBase first (sets self.CP, self.frame), then ext classes.
-class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, LongitudinalExt, HudExt,
+class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHoldExt, LongitudinalExt, HudExt,
                     IntelligentCruiseButtonManagementInterface):
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     # BluePilot: initialize extension classes
     LateralCurvExt.__init__(self, CP, CP_SP)
     LateralAngleExt.__init__(self, CP, CP_SP)
+    BumpHoldExt.__init__(self, CP, CP_SP)
     LongitudinalExt.__init__(self, CP, CP_SP)
     HudExt.__init__(self, CP, CP_SP)
     # ICBM: base class sets state used at runtime, init for robustness
@@ -105,6 +107,8 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, Longitud
     LateralCurvExt.update_lateral_params(self, self.params)
     LateralAngleExt.update_angle_params(self, self.params)
     self.disable_BP_lat_UI = self.params.get_bool("disable_BP_lat_UI")
+    # BluePilot: bump hold settings + accelerometer samples (inert unless FordBumpHoldEnabled)
+    BumpHoldExt.update_bump_hold(self, self.params, self.frame)
     LongitudinalExt.update_long_params(self, self.params)
     HudExt.update_hud_params(self, self.params, self.CP)
 
@@ -140,15 +144,20 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, Longitud
     # only when bypass is disabled.
     if (self.frame % CarControllerParams.STEER_STEP) == 0:
       current_curvature = -CS.out.yawRate / max(CS.out.vEgoRaw, 0.1)
+      # BluePilot: bump hold -- for a short, bounded time after a jolt the lateral code below
+      # reads the planner curvature and model path from just before it, instead of the live ones.
+      # Only the inputs are substituted: every limiter below still runs on the result. These are
+      # the live objects themselves unless a hold is active (see bump_hold_ext.py).
+      lat_actuators, lat_model = BumpHoldExt.bump_hold_inputs(self, CC, CS, actuators)
       # BluePilot: bypass flag is owned by stock carcontroller path.
       bypass_bp_lat = self.disable_BP_lat_UI
       if bypass_bp_lat:
         # Stock curvature-only path only. Anti-overshoot is not used when BP lateral is active (disable_BP_lat_UI off).
         if self.CP.carFingerprint in (CAR.FORD_BRONCO_SPORT_MK1, CAR.FORD_F_150_MK14):
-          self.anti_overshoot_curvature_last = anti_overshoot(actuators.curvature, self.anti_overshoot_curvature_last, CS.out.vEgoRaw)
+          self.anti_overshoot_curvature_last = anti_overshoot(lat_actuators.curvature, self.anti_overshoot_curvature_last, CS.out.vEgoRaw)
           apply_curvature = self.anti_overshoot_curvature_last
         else:
-          apply_curvature = actuators.curvature
+          apply_curvature = lat_actuators.curvature
 
         self.apply_curvature_last = apply_ford_curvature_limits(
           apply_curvature, self.apply_curvature_last, current_curvature,
@@ -167,10 +176,18 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, Longitud
         # Do not run apply_ford_curvature_limits here or overwrite apply_curvature_last before the
         # strategy runs. Panda rate-checks desired_curvature vs the last TX on the bus; that must match
         # the prior frame's lat.apply_curvature only (not an intermediate stock-limited value).
-        if self.primary_lateral_control == PrimaryLateralControl.angle:
-          lat = LateralAngleExt.update_angle_strategy(self, CC, CS, actuators, self.CP)
-        else:
-          lat = LateralCurvExt.update(self, CC, CS, actuators, self.apply_curvature_last, self.CP)
+        # BluePilot: both strategies read the model path from self.model, so point it at the
+        # bump-hold selection for the duration of the call, then put the live model back
+        # (other code in this controller must keep seeing the live one).
+        live_model = self.model
+        self.model = lat_model
+        try:
+          if self.primary_lateral_control == PrimaryLateralControl.angle:
+            lat = LateralAngleExt.update_angle_strategy(self, CC, CS, lat_actuators, self.CP)
+          else:
+            lat = LateralCurvExt.update(self, CC, CS, lat_actuators, self.apply_curvature_last, self.CP)
+        finally:
+          self.model = live_model
         self.apply_curvature_last = lat.apply_curvature
         self.lateralUncertainty = lat.lateralUncertainty
         # BluePilot: rate-limit diagnostics for controllerStateBP. update_angle_strategy sets these on

@@ -145,6 +145,7 @@ from bluepilot.backend.params.params_manager import (
     set_param_value, search_params, READONLY_PARAMS, CRITICAL_PARAMS
 )
 from bluepilot.backend.params.params_watcher import ParamsWatcher
+from bluepilot.backend.params import tuning  # validated lateral tuning API for the iOS tuner app
 
 # Cache management
 from bluepilot.backend.cache import (
@@ -885,6 +886,7 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
                     '/api/drive-stats',
                     '/api/panels',
                     '/api/sensors',  # read-only IMU stream; sensord only publishes onroad
+                    '/api/tuning',   # lateral tuning controls, same set the on-device menu offers while driving
                 ]
                 is_allowed_onroad = any(path.startswith(ep) for ep in allowed_onroad_prefixes)
 
@@ -1354,6 +1356,14 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
                         'success': False,
                         'error': str(e)
                     }, 500)
+
+            elif path == '/api/tuning':
+                # Lateral tuning controls with ranges and current values (iOS tuner app)
+                try:
+                    self.send_json_response(tuning.describe(params))
+                except Exception as e:
+                    logger.exception("Error reading tuning controls")
+                    self.send_json_response({'success': False, 'error': str(e)}, 500)
 
             elif path == '/api/params':
                 # Get all parameters
@@ -2891,6 +2901,7 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
                 # Allow params write operations when onroad
                 allowed_onroad_post = [
                     '/api/params',
+                    '/api/tuning',
                     '/api/manager-logs/stream',
                 ]
                 is_allowed_onroad = any(path.startswith(ep) for ep in allowed_onroad_post)
@@ -3044,6 +3055,28 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
                 else:
                     # Return error from set_route_preserve
                     self.send_json_response(result, 400 if 'disk space' in result.get('error', '').lower() else 500)
+
+            elif path == '/api/tuning/set':
+                # Write one lateral tuning control, validated against its range (iOS tuner app)
+                try:
+                    content_length = int(self.headers.get('Content-Length', 0))
+                    if not 0 < content_length <= 4096:
+                        self.send_json_response({'success': False, 'error': 'Missing or oversized request body'}, 400)
+                        return
+                    data = json.loads(self.rfile.read(content_length).decode('utf-8'))
+                    if not isinstance(data, dict):
+                        raise ValueError("body must be a JSON object")
+                except (ValueError, UnicodeDecodeError):
+                    self.send_json_response({'success': False, 'error': 'Invalid JSON in request body'}, 400)
+                    return
+
+                result, status = tuning.set_value(params, data.get('key'), data.get('value'))
+                self.send_json_response(result, status)
+                if status == 200:
+                    broadcast_websocket_event(WebSocketEvent.PARAM_UPDATED, {
+                        'key': result['key'],
+                        'value': result['value']
+                    })
 
             elif path == '/api/params/set':
                 # Set parameter value

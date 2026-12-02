@@ -1,19 +1,40 @@
 import SwiftUI
 
+/// What the graph plots.
+enum GraphMode: String, CaseIterable, Identifiable {
+    /// X/Y/Z exactly as the sensor reports them.
+    case raw
+    /// X/Y/Z with each axis's average over the window removed, so gravity doesn't swamp small bumps.
+    case centered
+    /// The single number the car's bump detector compares against the Sensitivity setting.
+    case bump
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .raw: "Raw"
+        case .centered: "Centered"
+        case .bump: "Bump"
+        }
+    }
+}
+
 /// A moment of the stream held still so it can be inspected.
 struct FrozenGraph: Equatable {
     var now: Double
     var samples: [SensorSample]
 }
 
-/// Scrolling plot of accelerometer X/Y/Z against time. Newest data is at the right edge.
+/// Scrolling plot of the accelerometer against time. Newest data is at the right edge.
 struct AccelGraphView: View {
     let stream: SensorStream
     /// Seconds of history shown.
     let window: Double
-    /// Subtract each axis's mean over the window, so gravity doesn't swamp small bumps.
-    let centered: Bool
+    let mode: GraphMode
     let visibleAxes: Set<Axis>
+    /// Bump hold's Sensitivity setting, drawn as a line in `.bump` mode.
+    let threshold: Double
     /// When set, the graph shows this instead of live data.
     let frozen: FrozenGraph?
 
@@ -21,8 +42,8 @@ struct AccelGraphView: View {
 
     var body: some View {
         TimelineView(.animation(paused: frozen != nil)) { timeline in
-            GraphFrame(stream: stream, date: timeline.date, window: window, centered: centered,
-                       visibleAxes: visibleAxes, frozen: frozen, probeX: probeX)
+            GraphFrame(stream: stream, date: timeline.date, window: window, mode: mode,
+                       visibleAxes: visibleAxes, threshold: threshold, frozen: frozen, probeX: probeX)
         }
         .contentShape(Rectangle())
         .gesture(
@@ -40,16 +61,20 @@ private struct GraphFrame: View {
     let stream: SensorStream
     let date: Date
     let window: Double
-    let centered: Bool
+    let mode: GraphMode
     let visibleAxes: Set<Axis>
+    let threshold: Double
     let frozen: FrozenGraph?
     let probeX: CGFloat?
 
     var body: some View {
-        let plot = PlotData(now: frozen?.now ?? stream.displayNow(at: date),
-                            samples: frozen?.samples,
-                            buffer: stream.buffer,
-                            window: window, centered: centered, visibleAxes: visibleAxes)
+        let now = frozen?.now ?? stream.displayNow(at: date) ?? 0
+        // Bump mode needs extra history ahead of the window to warm its detector up.
+        let lead = mode == .bump ? BumpSignal.leadIn : 0
+        let history = frozen?.samples.filter { $0.t >= now - window - lead }
+            ?? stream.buffer.samples(since: now - window - lead)
+        let plot = PlotData(now: now, history: history, window: window, mode: mode,
+                            visibleAxes: visibleAxes, threshold: threshold)
         let probeX = probeX
 
         Canvas { context, size in
@@ -59,65 +84,78 @@ private struct GraphFrame: View {
 }
 
 private struct PlotData {
+    struct Series {
+        var label: String
+        var color: Color
+        var values: [Float]
+        var signed: Bool
+    }
+
     var now: Double
     var window: Double
-    var samples: [SensorSample]
-    var offsets: [Float]          // per axis, subtracted before plotting
-    var axes: [Axis]
+    var times: [Double]
+    var series: [Series]
+    var threshold: Double?
     var yLower: Double
     var yUpper: Double
     var yStep: Double
-    var centered: Bool
 
-    init(now: Double?, samples: [SensorSample]?, buffer: SampleBuffer,
-         window: Double, centered: Bool, visibleAxes: Set<Axis>) {
-        let now = now ?? 0
+    init(now: Double, history: [SensorSample], window: Double, mode: GraphMode,
+         visibleAxes: Set<Axis>, threshold: Double) {
         self.now = now
         self.window = window
-        self.centered = centered
-        self.axes = Axis.allCases.filter(visibleAxes.contains)
         let cutoff = now - window
-        self.samples = samples?.filter { $0.t >= cutoff } ?? buffer.samples(since: cutoff)
-
-        var offsets: [Float] = [0, 0, 0]
-        if centered, !self.samples.isEmpty {
-            var sums: [Double] = [0, 0, 0]
-            for sample in self.samples {
-                sums[0] += Double(sample.x)
-                sums[1] += Double(sample.y)
-                sums[2] += Double(sample.z)
-            }
-            let count = Double(self.samples.count)
-            offsets = sums.map { Float($0 / count) }
-        }
-        self.offsets = offsets
+        let start = history.firstIndex { $0.t >= cutoff } ?? history.count
+        let samples = history[start...]
+        times = samples.map(\.t)
 
         var lo = Double.infinity
         var hi = -Double.infinity
-        for sample in self.samples {
-            for axis in axes {
-                let value = Double(sample[axis] - offsets[axis.rawValue])
-                lo = min(lo, value)
-                hi = max(hi, value)
+
+        switch mode {
+        case .bump:
+            let levels = Array(BumpSignal.levels(for: history)[start...])
+            series = [Series(label: "Jolt", color: .joltSeries, values: levels, signed: false)]
+            self.threshold = threshold
+            lo = 0
+            hi = max(Double(levels.max() ?? 0), threshold, 1)
+
+        case .raw, .centered:
+            self.threshold = nil
+            series = Axis.allCases.filter(visibleAxes.contains).map { axis in
+                var values = samples.map { $0[axis] }
+                if mode == .centered, !values.isEmpty {
+                    let mean = Float(values.reduce(0.0) { $0 + Double($1) } / Double(values.count))
+                    for i in values.indices {
+                        values[i] -= mean
+                    }
+                }
+                return Series(label: axis.label, color: axis.color, values: values, signed: true)
             }
-        }
-        if lo > hi {
-            (lo, hi) = centered ? (-1, 1) : (0, 10)
-        }
-        if centered {
-            // Keep zero in the middle so up and down excursions compare at a glance.
-            let reach = max(abs(lo), abs(hi), 0.25)
-            (lo, hi) = (-reach, reach)
-        } else if hi - lo < 0.5 {
-            let mid = (lo + hi) / 2
-            (lo, hi) = (mid - 0.25, mid + 0.25)
+            for s in series {
+                for value in s.values {
+                    lo = min(lo, Double(value))
+                    hi = max(hi, Double(value))
+                }
+            }
+            if lo > hi {
+                (lo, hi) = mode == .centered ? (-1, 1) : (0, 10)
+            }
+            if mode == .centered {
+                // Keep zero in the middle so up and down excursions compare at a glance.
+                let reach = max(abs(lo), abs(hi), 0.25)
+                (lo, hi) = (-reach, reach)
+            } else if hi - lo < 0.5 {
+                let mid = (lo + hi) / 2
+                (lo, hi) = (mid - 0.25, mid + 0.25)
+            }
         }
 
         // Fit the data with a little headroom; gridlines land on round values inside that range.
         let padding = (hi - lo) * 0.06
-        self.yLower = lo - padding
-        self.yUpper = hi + padding
-        self.yStep = Self.niceStep(for: yUpper - yLower)
+        yLower = mode == .bump ? 0 : lo - padding
+        yUpper = hi + padding
+        yStep = Self.niceStep(for: yUpper - yLower)
     }
 
     static func niceStep(for span: Double, targetTicks: Double = 5) -> Double {
@@ -179,36 +217,56 @@ private struct PlotData {
             age += timeStep
         }
 
-        guard !samples.isEmpty else { return }
+        // Bump hold's trigger level.
+        if let threshold {
+            let y = yPosition(threshold)
+            var line = Path()
+            line.move(to: CGPoint(x: plot.minX, y: y))
+            line.addLine(to: CGPoint(x: plot.maxX, y: y))
+            context.stroke(line, with: .color(.primary.opacity(0.7)), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+        }
+
+        guard !times.isEmpty else { return }
 
         // Traces.
         var traces = context
         traces.clip(to: Path(plot))
-        for axis in axes {
-            let offset = offsets[axis.rawValue]
+        for s in series {
             var path = Path()
-            var started = false
-            var previousT = 0.0
-            for sample in samples {
-                let point = CGPoint(x: xPosition(sample.t), y: yPosition(Double(sample[axis] - offset)))
+            var previousT = -Double.infinity
+            for (t, value) in zip(times, s.values) {
+                let point = CGPoint(x: xPosition(t), y: yPosition(Double(value)))
                 // Lift the pen across dropouts instead of drawing a misleading straight line.
-                if started, sample.t - previousT < 0.1 {
+                if t - previousT < 0.1 {
                     path.addLine(to: point)
                 } else {
                     path.move(to: point)
-                    started = true
                 }
-                previousT = sample.t
+                previousT = t
             }
-            traces.stroke(path, with: .color(axis.color),
+            traces.stroke(path, with: .color(s.color),
                           style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         }
 
-        // Probe: the sample nearest the finger.
-        guard let probeX, let probed = nearestSample(toAge: Double((plot.maxX - probeX) / plot.width) * window) else {
-            return
+        // Drawn after the traces, on a patch of surface, so a spike can't run through the text.
+        // At the right so it stays clear of the unit caption in the top-left corner.
+        if let threshold {
+            let y = yPosition(threshold)
+            let label = context.resolve(
+                Text("Sensitivity \(threshold.formatted(.number.precision(.fractionLength(1))))")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.primary))
+            let labelSize = label.measure(in: CGSize(width: 300, height: 30))
+            let patch = CGRect(x: plot.maxX - labelSize.width - 14, y: y - labelSize.height - 5,
+                               width: labelSize.width + 8, height: labelSize.height + 2)
+            context.fill(Path(roundedRect: patch, cornerRadius: 3), with: .color(.chartSurface.opacity(0.9)))
+            context.draw(label, at: CGPoint(x: patch.minX + 4, y: patch.midY), anchor: .leading)
         }
-        let x = xPosition(probed.t)
+
+        // Probe: the sample nearest the finger.
+        guard let probeX else { return }
+        let target = now - Double((plot.maxX - probeX) / plot.width) * window
+        guard let index = times.indices.min(by: { abs(times[$0] - target) < abs(times[$1] - target) }) else { return }
+        let x = xPosition(times[index])
         guard x >= plot.minX - 1, x <= plot.maxX + 1 else { return }
 
         var crosshair = Path()
@@ -216,32 +274,28 @@ private struct PlotData {
         crosshair.addLine(to: CGPoint(x: x, y: plot.maxY))
         context.stroke(crosshair, with: .color(.secondary), lineWidth: 1)
 
-        for axis in axes {
-            let center = CGPoint(x: x, y: yPosition(Double(probed[axis] - offsets[axis.rawValue])))
+        for s in series {
+            let center = CGPoint(x: x, y: yPosition(Double(s.values[index])))
             let ring = CGRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
             context.fill(Path(ellipseIn: ring), with: .color(.chartSurface))
-            context.fill(Path(ellipseIn: ring.insetBy(dx: 2, dy: 2)), with: .color(axis.color))
+            context.fill(Path(ellipseIn: ring.insetBy(dx: 2, dy: 2)), with: .color(s.color))
         }
 
-        drawProbeReadout(for: probed, at: x, plot: plot, in: &context)
+        drawProbeReadout(at: index, x: x, plot: plot, in: &context)
     }
 
-    private func nearestSample(toAge age: Double) -> SensorSample? {
-        let target = now - age
-        return samples.min { abs($0.t - target) < abs($1.t - target) }
-    }
-
-    private func drawProbeReadout(for sample: SensorSample, at x: CGFloat, plot: CGRect,
-                                  in context: inout GraphicsContext) {
+    private func drawProbeReadout(at index: Int, x: CGFloat, plot: CGRect, in context: inout GraphicsContext) {
         let font = Font.system(size: 12, weight: .medium).monospacedDigit()
-        let age = now - sample.t
+        let age = now - times[index]
         var parts: [(swatch: Color?, text: GraphicsContext.ResolvedText)] = []
         parts.append((nil, context.resolve(
             Text("−\(age.formatted(.number.precision(.fractionLength(2)))) s").font(font).foregroundStyle(.secondary))))
-        for axis in axes {
-            let value = Double(sample[axis] - offsets[axis.rawValue])
-            let text = "\(axis.label) \(value.formatted(.number.precision(.fractionLength(2)).sign(strategy: .always())))"
-            parts.append((axis.color, context.resolve(Text(text).font(font).foregroundStyle(.primary))))
+        for s in series {
+            let value = Double(s.values[index])
+            let number = s.signed
+                ? value.formatted(.number.precision(.fractionLength(2)).sign(strategy: .always()))
+                : value.formatted(.number.precision(.fractionLength(2)))
+            parts.append((s.color, context.resolve(Text("\(s.label) \(number)").font(font).foregroundStyle(.primary))))
         }
 
         let swatch: CGFloat = 8
@@ -252,7 +306,7 @@ private struct PlotData {
             + gap * CGFloat(parts.count - 1)
         let height = (sizes.map(\.height).max() ?? 14) + padding
         let width = contentWidth + padding * 2
-        let originX = min(max(x - width / 2, plot.minX), plot.maxX - width)
+        let originX = min(max(x - width / 2, plot.minX), max(plot.maxX - width, plot.minX))
         let box = CGRect(x: originX, y: plot.minY + 2, width: width, height: height)
 
         let background = Path(roundedRect: box, cornerRadius: 6)

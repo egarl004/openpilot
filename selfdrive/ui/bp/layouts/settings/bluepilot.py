@@ -99,6 +99,7 @@ class BluePilotLayout(Widget):
       ("custom_profile_curv", self._custom_profile),
       ("enable_lane_positioning_ang", self._enable_lane_positioning_ang),
       ("disable_BP_lat_UI", self._disable_BP_lat),
+      ("FordBumpHoldEnabled", self._bump_hold_enabled),
       ("disable_BP_long_UI", self._disable_BP_long),
       ("disable_downhill_comp_UI", self._disable_dowhill_comp),
       ("disable_ford_radar_UI", self._disable_ford_radar),
@@ -599,6 +600,36 @@ class BluePilotLayout(Widget):
       icon="chffr_wheel.png"
     )
 
+    # Bump hold: after a sharp vertical jolt, steer from the pre-bump inputs for a short, bounded
+    # time (see opendbc/sunnypilot/car/ford/bump_hold.py). Off by default.
+    self._bump_hold_enabled = toggle_item(
+      lambda: tr("Bump Hold"),
+      lambda: tr("After a sharp bump, briefly keep steering as it was just before the bump, so camera shake doesn't twitch the wheel. Experimental."),
+      initial_state=self._safe_get_bool(self._params, "FordBumpHoldEnabled"),
+      callback=lambda state: self._toggle_callback(state, "FordBumpHoldEnabled"),
+      icon="chffr_wheel.png"
+    )
+    self._bump_hold_threshold = float_control_item(
+      lambda: tr("Bump Hold Sensitivity"),
+      lambda: tr("Size of vertical jolt, in m/s^2, that counts as a bump. Lower triggers more often."),
+      param="FordBumpHoldThreshold",
+      min_value=1.0,
+      max_value=10.0,
+      step=0.1,
+      enabled=lambda: self._safe_get_bool(self._params, "FordBumpHoldEnabled"),
+      icon="chffr_wheel.png"
+    )
+    self._bump_hold_time = int_control_item(
+      lambda: tr("Bump Hold Time (ms)"),
+      lambda: tr("How long to keep the pre-bump steering, in milliseconds. Maximum 1000."),
+      param="FordBumpHoldTimeMs",
+      min_value=50,
+      max_value=1000,
+      step=50,
+      enabled=lambda: self._safe_get_bool(self._params, "FordBumpHoldEnabled"),
+      icon="chffr_wheel.png"
+    )
+
     # Bypass BP longitudinal control toggle (use stock long logic)
     self._disable_BP_long = toggle_item(
       lambda: tr("Bypass BP Longitudinal Control"),
@@ -706,6 +737,9 @@ class BluePilotLayout(Widget):
       self._disable_lane_change_under_speed,
       self._blinker_min_speed,
       self._show_lateral_control,
+      self._bump_hold_enabled,
+      self._bump_hold_threshold,
+      self._bump_hold_time,
     ]
     lateral_header = CollapsibleSectionHeader(tr("Lateral Tuning"))
     lateral_header.set_items(lateral_items + [angle_header, curv_header])
@@ -922,6 +956,10 @@ class BluePilotLayout(Widget):
     is_curv = not is_angle
     # Conditional on BlinkerPauseLaneChange
     self._blinker_min_speed.action_item.set_enabled(pause_lc)
+    # Bump hold settings only matter while bump hold is on (works in every lateral mode)
+    bump_hold = fresh.get("FordBumpHoldEnabled") if "FordBumpHoldEnabled" in fresh else self._safe_get_bool(ui_state.params, "FordBumpHoldEnabled")
+    self._bump_hold_threshold.action_item.set_enabled(bump_hold)
+    self._bump_hold_time.action_item.set_enabled(bump_hold)
     # Angle-mode items: always visible (Angle Tuning section), greyed out when curvature mode is active
     self._low_speed_curv_factor.action_item.set_enabled(is_angle)
     self._high_speed_curv_factor.action_item.set_enabled(is_angle)

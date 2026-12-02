@@ -318,6 +318,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"custom_path_offset_ang", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"lane_centering_strength_ang", {PERSISTENT | BACKUP, FLOAT, "0.25"}},
 
+    // BluePilot: bump hold (briefly keep the pre-bump steering inputs after a vertical jolt) -- see
+    // opendbc/sunnypilot/car/ford/bump_hold.py. Threshold in m/s^2, time in ms (capped at 1000).
+    {"FordBumpHoldEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"FordBumpHoldThreshold", {PERSISTENT | BACKUP, FLOAT, "3.0"}},
+    {"FordBumpHoldTimeMs", {PERSISTENT | BACKUP, INT, "300"}},
+
     {"disable_BP_lat_UI", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"disable_BP_long_UI", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"disable_downhill_comp_UI", {PERSISTENT | BACKUP, BOOL, "0"}},

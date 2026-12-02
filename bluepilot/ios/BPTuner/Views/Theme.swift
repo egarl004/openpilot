@@ -16,6 +16,8 @@ extension Color {
     static let chartSurface = Color(light: 0xFCFCFB, dark: 0x1A1A19)
     static let chartGrid = Color(light: 0xE4E3DF, dark: 0x33332F)
     static let chartZeroLine = Color(light: 0xB9B8B1, dark: 0x5C5B55)
+    /// The bump detector's signal. Only ever drawn alone, so it needs no separation from X/Y/Z.
+    static let joltSeries = Color(light: 0x6250D6, dark: 0x9085E9)
 }
 
 extension Axis {
