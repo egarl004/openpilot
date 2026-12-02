@@ -4,7 +4,7 @@ import Foundation
 enum DeviceAddress {
     static let defaultPort = 8088
 
-    static func url(for input: String, path: String) -> URL? {
+    static func url(for input: String, path: String, query: [URLQueryItem]? = nil) -> URL? {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if !text.contains("://") {
@@ -18,7 +18,7 @@ enum DeviceAddress {
             components.port = defaultPort
         }
         components.path = path
-        components.query = nil
+        components.queryItems = query
         components.fragment = nil
         return components.url
     }

@@ -295,7 +295,7 @@ class Car:
 
     # BluePilot: publish lateral uncertainty for angleState vehicles (controllerStateBP)
     if is_bluepilot():
-      publish_controller_state_bp(self.CI, self.pm)
+      publish_controller_state_bp(self.CI, self.pm, CS)
 
 
   def step(self):

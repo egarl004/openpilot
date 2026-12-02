@@ -553,6 +553,33 @@ struct ControllerStateBP @0xcd96dafb67a082d0 {
   # Only published by Ford BP, so other cars show nothing.
   activeLateralMode @54 :LateralMode;
 
+  # BluePilot: bump hold (opendbc/sunnypilot/car/ford/bump_hold.py), straight off the car controller.
+  bumpHoldActive @55 :Bool;  # the lateral strategy ran on held (pre-bump) inputs this lateral tick
+  bumpHoldLevel @56 :Float32;  # m/s^2: largest vertical jolt in the newest accelerometer samples (0 while bump hold is off)
+  # bump hold menu items (Lateral Tuning) -- same "bms" convention as above
+  bmsBumpHoldEnabled @57 :Bool;  # FordBumpHoldEnabled
+  bmsBumpHoldSensitivity @58 :Float32;  # FordBumpHoldThreshold
+  bmsBumpHoldTimeMs @59 :UInt16;  # FordBumpHoldTimeMs
+
+  # BluePilot: the carState values the tuner stream needs (bluepilot/backend/realtime/sensor_stream.py),
+  # copied here each frame. carState itself already has about as many subscribers as msgq allows
+  # (15 per service), so the portal must not add one; it reads these instead.
+  csVEgo @60 :Float32;  # carState.vEgo
+  csAEgo @61 :Float32;  # carState.aEgo
+  csSteeringAngleDeg @62 :Float32;  # carState.steeringAngleDeg
+  csSteeringRateDeg @63 :Float32;  # carState.steeringRateDeg
+  csSteeringTorque @64 :Float32;  # carState.steeringTorque
+  csSteeringTorqueEps @65 :Float32;  # carState.steeringTorqueEps
+  csSteeringPressed @66 :Bool;  # carState.steeringPressed
+  csYawRate @67 :Float32;  # carState.yawRate
+  csGasPressed @68 :Bool;  # carState.gasPressed
+  csBrakePressed @69 :Bool;  # carState.brakePressed
+  csLeftBlinker @70 :Bool;  # carState.leftBlinker
+  csRightBlinker @71 :Bool;  # carState.rightBlinker
+  csStandstill @72 :Bool;  # carState.standstill
+  csCruiseEnabled @73 :Bool;  # carState.cruiseState.enabled
+  csCruiseSpeed @74 :Float32;  # carState.cruiseState.speed
+
   enum LateralMode {
     openpilot @0;  # BP lateral bypassed (disable_BP_lat_UI)
     curvature @1;

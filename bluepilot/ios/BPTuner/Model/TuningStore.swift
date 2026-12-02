@@ -31,6 +31,11 @@ final class TuningStore {
         return URLSession(configuration: config)
     }()
 
+    /// Every setting the device listed, by key.
+    var values: [String: TuningValue] {
+        Dictionary(sections.flatMap(\.items).map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+    }
+
     func value(for key: String) -> TuningValue? {
         for section in sections {
             if let item = section.items.first(where: { $0.key == key }) {

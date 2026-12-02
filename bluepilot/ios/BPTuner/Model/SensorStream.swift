@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// Holds a connection to the comma 3X portal's live accelerometer stream and
-/// keeps the most recent samples for the graph.
+/// Holds a connection to the comma 3X portal's live stream and keeps the most recent
+/// measurements: accelerometer samples for the graph, and every other channel the device
+/// offers for the status tiles and event clips.
 @MainActor
 @Observable
 final class SensorStream {
@@ -17,29 +18,46 @@ final class SensorStream {
     }
 
     static let hostDefaultsKey = "deviceHost"
+    /// How long a tile stays lit after a bump or a hold, so a 50 ms event is still seen.
+    static let bumpLatch = 1.0
 
     private(set) var phase: Phase = .idle
     /// Samples per second actually received, measured over the last second.
     private(set) var measuredHz: Double = 0
+    private(set) var status = DriveStatus()
+    /// The channels this device streams. Older device software only has the accelerometer and gyroscope.
+    private(set) var channelNames: Set<String> = []
 
     /// What the user typed: an IP or hostname, optionally with a port.
     var host: String {
         didSet { UserDefaults.standard.set(host, forKey: Self.hostDefaultsKey) }
     }
 
+    /// The jolt size that counts as a bump: bump hold's Sensitivity on the device.
+    @ObservationIgnored var bumpThreshold = BumpSignal.defaultThreshold
+
     // The graph redraws on its own clock and reads these directly, so changes
     // to them deliberately do not invalidate SwiftUI views.
     @ObservationIgnored private(set) var buffer = SampleBuffer(capacity: 4096)  // ~39 s at 104 Hz
+    @ObservationIgnored private(set) var channels: [String: ChannelBuffer] = [:]
     @ObservationIgnored private var clockOffset: Double?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var rateWindowStart = Date.timeIntervalSinceReferenceDate
     @ObservationIgnored private var rateWindowCount = 0
+    @ObservationIgnored private var detector = BumpSignal.Detector()
+    @ObservationIgnored private var lastBumpT: Double?
+    @ObservationIgnored private var lastHoldT: Double?
 
     init() {
         host = UserDefaults.standard.string(forKey: Self.hostDefaultsKey) ?? ""
     }
 
     var isRunning: Bool { task != nil }
+
+    /// The newest time on the device's clock that any channel has reported.
+    var latestDeviceTime: Double? {
+        channels.values.compactMap(\.lastTime).max() ?? buffer.last?.t
+    }
 
     func start() {
         stop()
@@ -58,6 +76,7 @@ final class SensorStream {
         task = nil
         phase = .idle
         measuredHz = 0
+        status = DriveStatus()
     }
 
     /// The device's clock "now", estimated from sample timestamps so the graph can
@@ -70,7 +89,8 @@ final class SensorStream {
     }
 
     static func streamURL(for input: String) -> URL? {
-        DeviceAddress.url(for: input, path: "/api/sensors/stream")
+        DeviceAddress.url(for: input, path: "/api/sensors/stream",
+                          query: [URLQueryItem(name: "services", value: StreamChannel.all.joined(separator: ","))])
     }
 
     // MARK: - Connection
@@ -98,6 +118,7 @@ final class SensorStream {
                 phase = .failed(Self.describe(error))
             }
             measuredHz = 0
+            status = DriveStatus()
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
@@ -115,27 +136,69 @@ final class SensorStream {
         for try await line in bytes.lines {
             guard let message = SensorMessage.decode(line: line) else { continue }
             switch message {
-            case .hello(let version):
+            case .hello(let version, let services, let columns, let units):
                 guard version == SensorMessage.supportedVersion else {
                     throw StreamError.unsupportedVersion(version)
                 }
                 sawHello = true
-            case .samples(let samples):
+                adopt(services: services, columns: columns, units: units)
+            case .samples(let frame):
                 guard sawHello else { throw StreamError.notThePortal }
-                ingest(samples)
+                ingest(frame)
             case .status(let onroad, let alive):
                 guard sawHello else { throw StreamError.notThePortal }
-                if alive {
+                if alive[StreamChannel.accelerometer] ?? false {
                     phase = .live
                 } else {
                     phase = .waitingForSensor(onroad: onroad)
                     measuredHz = 0
                 }
+                refreshStatus()
             }
         }
     }
 
-    private func ingest(_ samples: [SensorSample]) {
+    /// A new connection may be to different software, so rebuild the channel list from its hello.
+    /// Buffers of channels that are still offered are kept: a reconnect shouldn't erase the last
+    /// few seconds an event clip may need.
+    private func adopt(services: [String], columns: [String: [String]], units: [String: [String]]) {
+        var next: [String: ChannelBuffer] = [:]
+        for service in services {
+            let wanted = columns[service] ?? []
+            if let existing = channels[service], existing.columns == wanted {
+                next[service] = existing
+            } else {
+                next[service] = ChannelBuffer(columns: wanted, units: units[service] ?? [])
+            }
+        }
+        channels = next
+        if channelNames != Set(services) {
+            channelNames = Set(services)
+        }
+    }
+
+    private func ingest(_ frame: [String: [[Double]]]) {
+        for (name, rows) in frame {
+            for row in rows {
+                channels[name]?.append(row)
+            }
+        }
+
+        if let rows = frame[StreamChannel.accelerometer] {
+            ingestAccelerometer(rows.compactMap { row in
+                guard row.count >= 4 else { return nil }
+                return SensorSample(t: row[0], x: Float(row[1]), y: Float(row[2]), z: Float(row[3]))
+            })
+        }
+        if let rows = frame[StreamChannel.bp], let column = channels[StreamChannel.bp]?.columnIndex("bumpHoldActive") {
+            for row in rows where column < row.count && row[column] != 0 {
+                lastHoldT = row[0]
+            }
+        }
+        refreshStatus()
+    }
+
+    private func ingestAccelerometer(_ samples: [SensorSample]) {
         guard let newest = samples.last else { return }
         let now = Date.timeIntervalSinceReferenceDate
 
@@ -143,9 +206,16 @@ final class SensorStream {
         if let last = buffer.last, newest.t < last.t - 1 {
             buffer.removeAll()
             clockOffset = nil
+            detector = BumpSignal.Detector()
+            lastBumpT = nil
+            lastHoldT = nil
         }
+        let threshold = Float(bumpThreshold)
         for sample in samples {
             buffer.append(sample)
+            if detector.update(sample) > threshold {
+                lastBumpT = sample.t
+            }
         }
 
         // Network delay only ever makes a frame arrive late, so the largest offset seen
@@ -163,6 +233,33 @@ final class SensorStream {
 
         if phase != .live {
             phase = .live
+        }
+    }
+
+    /// Recompute the tiles from the newest rows. Assigns only on change, so SwiftUI isn't
+    /// invalidated 25 times a second.
+    private func refreshStatus() {
+        var next = DriveStatus()
+        if let now = latestDeviceTime {
+            // A channel that has gone quiet says nothing about the present.
+            func fresh(_ name: String) -> ChannelBuffer? {
+                guard let channel = channels[name], let t = channel.lastTime, now - t < 1 else { return nil }
+                return channel
+            }
+            next.handsOnWheel = fresh(StreamChannel.car)?.latestFlag("steeringPressed")
+            let control = fresh(StreamChannel.control)
+            next.steeringActive = control?.latestFlag("latActive")
+            next.speedActive = control?.latestFlag("longActive")
+            next.reportsBumpHold = fresh(StreamChannel.bp)?.columnIndex("bumpHoldActive") != nil
+
+            if let lastHoldT, now - lastHoldT < Self.bumpLatch {
+                next.bump = .holding
+            } else if let lastBumpT, now - lastBumpT < Self.bumpLatch {
+                next.bump = .detected
+            }
+        }
+        if next != status {
+            status = next
         }
     }
 

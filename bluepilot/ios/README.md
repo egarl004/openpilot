@@ -3,12 +3,17 @@
 An iPhone companion for a comma 3X running this BluePilot fork. It talks to the
 BluePilot Portal on the device over Wi-Fi.
 
-It has two tabs:
+It has three tabs:
 
-- **Sensors**: a live graph of the accelerometer (104 samples per second), as raw X/Y/Z,
-  as X/Y/Z with gravity removed, or as the single "jolt" number bump hold reacts to.
+- **Sensors**: three status tiles (hands on the wheel, self-driving, bump hold) and a live
+  graph of the accelerometer (104 samples per second), as raw X/Y/Z, as X/Y/Z with gravity
+  removed, or as the single "jolt" number bump hold reacts to.
 - **Tuning**: sliders and switches for the lateral tuning settings, including bump hold.
   Changes are written to the comma 3X as you make them.
+- **Events**: the 10-second clips saved with **Mark Event**, each with a name, a preview,
+  and a file you can share.
+
+**Mark Event** sits above the tab bar on every tab.
 
 ## What the comma 3X needs
 
@@ -23,7 +28,10 @@ It has two tabs:
 
 The sensor stream is read-only. The tuning endpoint only accepts the settings the
 on-device Lateral Tuning menu offers, and clamps every value to that menu's range.
-The graph needs the car on; the Tuning tab works with the car off.
+The graph, the tiles and Mark Event need the car on; the Tuning tab works with the car off.
+
+An app newer than the comma 3X's software still connects: it gets the channels that
+software has, and says so under the tiles if hands and self-driving are missing.
 
 ## Run it on your iPhone
 
@@ -40,9 +48,12 @@ The graph needs the car on; the Tuning tab works with the car off.
 
 ## Run it without a comma 3X
 
-`tools/mock_portal.py` stands in for the comma 3X. It serves synthetic accelerometer data
-(road noise and a bump every few seconds) and keeps tuning settings in memory, using the
-device's own stream and tuning code.
+`tools/mock_portal.py` stands in for the comma 3X. It plays a made-up highway drive on
+every stream channel (road noise and a bump every 4 seconds, a gentle left-right weave,
+hands on the wheel for 4 seconds in every 30, self-driving off for 8 seconds in every 60)
+and keeps tuning settings in memory. It uses the device's own stream and tuning code, and
+runs the car's real bump hold logic, so turning bump hold on in the Tuning tab makes the
+Bump hold tile show holds.
 
 ```bash
 python3 bluepilot/ios/tools/mock_portal.py
@@ -61,6 +72,53 @@ to the mock to see the car-off state.
   gravity, in m/s². The dashed line is bump hold's Sensitivity setting as stored on the
   comma 3X. A bump that crosses the line is one bump hold would react to.
 - Pause freezes the graph. Touch and drag on it to read the values at a point in time.
+
+## Status tiles
+
+Each tile uses the car software's own definition, so it lights for exactly the condition
+the driving code acts on.
+
+- **Hands**: the driver-torque flag (`carState.steeringPressed`). It senses torque on the
+  wheel, not touch, so hands resting lightly read as Off. This is the same flag that stops
+  a bump hold from starting.
+- **Self-driving**: whether the system is steering, controlling speed, or both
+  (`carControl.latActive` and `longActive`).
+- **Bump hold**: **Holding** while the car controller is steering from the inputs it had
+  just before a bump. **Bump** when a jolt crossed the Sensitivity line but nothing was held
+  (bump hold is off, or one of its conditions wasn't met). Otherwise **Armed** or **Off**,
+  following the setting. Bump and Holding stay lit for a second so a 50 ms hold is visible.
+
+## Event clips
+
+Tap **Mark Event** when the car does something worth a closer look. The app saves what
+the comma 3X streamed for the 5 seconds before the tap and the 5 seconds after, then asks
+what it was: **Ping-ponging**, **Lateral rolling**, or **Other** with your own words. You
+can skip that and name it later from the Events tab.
+
+The lead-in only exists while the app is open and connected, so keep it running while you
+drive. A clip that came up short (pressed just after connecting, or the connection dropped)
+is still saved and marked partial.
+
+Each clip is one JSON file with every channel at full rate:
+
+| Channel | Rate | What it holds |
+|---|---|---|
+| `accelerometer`, `gyroscope` | 104 Hz | raw IMU, device frame |
+| `car` | 100 Hz | speed, acceleration, steering angle and rate, driver torque, hands-on flag, yaw rate, pedals, blinkers, cruise |
+| `control` | 100 Hz | steering/speed active, requested curvature and acceleration, measured curvature |
+| `output` | 100 Hz | curvature and acceleration the car controller actually sent |
+| `bp` | 100 Hz | bump hold active and jolt level, steering limit flags, lateral mode |
+| `model` | 20 Hz | lane line positions and confidence, the model's desired curvature and acceleration, lane change state |
+| `lead` | 20 Hz | lead car distance and relative speed |
+| `plan` | 20 Hz | target acceleration |
+| `params` | 20 Hz | road roll, steering angle offset, steer ratio, tire stiffness |
+
+Every channel lists its column names and units, every row starts with `t` (seconds on the
+device's clock), and `markerT` is the tap on that same clock. The file also records the
+lateral tuning settings as they were at the tap.
+
+To get clips off the phone, use **Share File** on a clip or **Share All** in the Events
+tab (AirDrop, Save to Files, Mail), or open the Files app: On My iPhone › BP Tuner › Events.
 
 ## Bump hold
 
@@ -85,9 +143,16 @@ line just under the bumps you want it to react to and above ordinary road textur
 These run without a device:
 
 ```bash
-python3 -m unittest bluepilot.backend.realtime.test_sensor_stream bluepilot.backend.params.test_tuning
+python3 -m unittest bluepilot.backend.realtime.test_sensor_stream bluepilot.backend.params.test_tuning bluepilot.selfdrive.car.test_bp_card_publisher
 ```
 
 ```bash
 cd opendbc_repo && python3 -m unittest opendbc.sunnypilot.car.ford.tests.test_bump_hold
 ```
+
+With `pycapnp` installed, the first command also checks every stream column against the
+real cereal schema; without it those tests are skipped.
+
+For checking the recording flow in the Simulator without touching the screen, debug builds
+accept `-debugMarkAfter <seconds>` (presses Mark Event that long after data starts) and
+`-debugOpenNewestEvent YES` (opens the newest clip).

@@ -4,6 +4,8 @@ struct AccelerometerScreen: View {
     let stream: SensorStream
     /// Bump hold's Sensitivity setting on the device, if it has been loaded.
     let deviceThreshold: Double?
+    /// Whether bump hold is switched on in the device's settings, if they have been loaded.
+    let bumpHoldEnabled: Bool?
     let editConnection: () -> Void
 
     @AppStorage("graphWindowSeconds") private var window: Double = 10
@@ -18,6 +20,9 @@ struct AccelerometerScreen: View {
     var body: some View {
         VStack(spacing: 12) {
             StatusRow(stream: stream, editConnection: editConnection)
+            StatusTiles(status: stream.status,
+                        bumpHoldEnabled: bumpHoldEnabled,
+                        needsDeviceUpdate: stream.phase == .live && !stream.channelNames.contains(StreamChannel.car))
 
             // Refreshed a few times a second; the graph itself redraws every display frame.
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in

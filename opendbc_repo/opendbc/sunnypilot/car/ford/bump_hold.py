@@ -130,6 +130,7 @@ class BumpHold:
     self.hold_ticks = self._ticks(HOLD_MS_DEFAULT)
 
     self.active = False
+    self.holding = False          # did the last step() hand back held inputs? (covers one-tick holds)
     self._pending_bump = 0.0      # largest jolt seen since the last tick, 0 if none crossed threshold
     self._ticks_left = 0
     self._started_ticks = 0
@@ -166,6 +167,7 @@ class BumpHold:
     `allowed` is the caller's view of whether holding is acceptable right now (lateral active,
     no driver torque, no blinker, no lane change, ...). Speed is checked here.
     """
+    self.holding = False
     bump, self._pending_bump = self._pending_bump, 0.0
     allowed = bool(allowed) and model is not None and v_ego > MIN_SPEED and math.isfinite(curvature)
     cooling = self._cooldown > 0
@@ -179,6 +181,7 @@ class BumpHold:
         held = self._held
         if self._ticks_left <= 0:
           self._release("timeout")
+        self.holding = True
         return held
       self._release(reason)
     elif (self.enabled and bump > 0.0 and allowed and self._previous_allowed
@@ -193,6 +196,7 @@ class BumpHold:
       held = self._held
       if self._ticks_left <= 0:
         self._release("timeout")
+      self.holding = True
       return held
 
     self._previous = (curvature, model)

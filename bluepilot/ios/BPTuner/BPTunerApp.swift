@@ -12,12 +12,14 @@ struct BPTunerApp: App {
 
 struct RootView: View {
     private enum Tab: String {
-        case sensors, tuning
+        case sensors, tuning, events
     }
 
     @State private var stream = SensorStream()
     @State private var tuning = TuningStore()
+    @State private var events = EventStore()
     @State private var showingConnection = false
+    @State private var eventsPath: [EventSummary.ID] = []
     @AppStorage("selectedTab") private var selectedTab: Tab = .sensors
     @Environment(\.scenePhase) private var scenePhase
 
@@ -27,12 +29,19 @@ struct RootView: View {
         return value
     }
 
+    private var bumpHoldEnabled: Bool? {
+        guard case .bool(let on) = tuning.value(for: "FordBumpHoldEnabled") else { return nil }
+        return on
+    }
+
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack {
-                AccelerometerScreen(stream: stream, deviceThreshold: deviceThreshold) { showingConnection = true }
-                    .navigationTitle("Accelerometer")
+                AccelerometerScreen(stream: stream, deviceThreshold: deviceThreshold,
+                                    bumpHoldEnabled: bumpHoldEnabled) { showingConnection = true }
+                    .navigationTitle("Sensors")
                     .navigationBarTitleDisplayMode(.inline)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { eventBar }
             }
             .tabItem { Label("Sensors", systemImage: "waveform.path.ecg") }
             .tag(Tab.sensors)
@@ -48,22 +57,54 @@ struct RootView: View {
                             }
                         }
                     }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { eventBar }
             }
             .tabItem { Label("Tuning", systemImage: "slider.horizontal.3") }
             .tag(Tab.tuning)
+
+            NavigationStack(path: $eventsPath) {
+                EventsScreen(events: events)
+                    .navigationTitle("Events")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { eventBar }
+                    .navigationDestination(for: EventSummary.ID.self) { id in
+                        EventDetailScreen(events: events, id: id)
+                            .safeAreaInset(edge: .bottom, spacing: 0) { eventBar }
+                    }
+            }
+            .tabItem { Label("Events", systemImage: "record.circle") }
+            .badge(events.events.count(where: { $0.kind == .unlabeled }))
+            .tag(Tab.events)
         }
         .sheet(isPresented: $showingConnection) {
             ConnectionSheet(stream: stream)
+        }
+        .sheet(item: Binding(get: { events.needsLabel }, set: { events.needsLabel = $0 })) { event in
+            EventLabelSheet(event: event) { kind, text in
+                Task { await events.setLabel(event.id, kind: kind, text: text) }
+            }
         }
         .onAppear {
             if stream.host.isEmpty {
                 showingConnection = true
             }
         }
+        .task {
+            await events.load()
+            #if DEBUG
+            // `-debugOpenNewestEvent YES` goes straight to the newest clip, for checking that screen.
+            if UserDefaults.standard.bool(forKey: "debugOpenNewestEvent"), let newest = events.events.first {
+                eventsPath = [newest.id]
+            }
+            #endif
+        }
         .task(id: stream.host) {
             // Load once per address even if the Tuning tab is never opened, so the Bump graph
             // can draw the device's actual Sensitivity.
             await tuning.load(host: stream.host)
+        }
+        .onChange(of: deviceThreshold, initial: true) { _, threshold in
+            stream.bumpThreshold = threshold ?? BumpSignal.defaultThreshold
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
@@ -80,5 +121,22 @@ struct RootView: View {
                 break
             }
         }
+        #if DEBUG
+        .task {
+            // For checking the recording flow without touching the screen:
+            // launch with `-debugMarkAfter 6` to press Mark Event 6 seconds after data starts.
+            let delay = UserDefaults.standard.double(forKey: "debugMarkAfter")
+            guard delay > 0 else { return }
+            while stream.phase != .live {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            try? await Task.sleep(for: .seconds(delay))
+            events.mark(stream: stream, tuning: tuning)
+        }
+        #endif
+    }
+
+    private var eventBar: some View {
+        EventBar(events: events, stream: stream, tuning: tuning)
     }
 }

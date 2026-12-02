@@ -15,35 +15,42 @@ enum BumpSignal {
     /// History needed ahead of the part being displayed, so the detector is warmed up by then.
     static let leadIn = warmup + 1.0
 
-    /// Jolt size in m/s² for each sample, in order. Zero while the detector is warming up.
-    static func levels(for samples: [SensorSample]) -> [Float] {
-        var levels = [Float](repeating: 0, count: samples.count)
-        var gravity: (x: Double, y: Double, z: Double)?
-        var lastT = 0.0
-        var warm = 0.0
+    /// The detector itself, fed one sample at a time.
+    struct Detector: Sendable {
+        private var gravity: (x: Double, y: Double, z: Double)?
+        private var lastT = 0.0
+        private var warm = 0.0
 
-        for (i, sample) in samples.enumerated() {
+        /// Jolt size in m/s² for this sample. Zero while warming up.
+        mutating func update(_ sample: SensorSample) -> Float {
             let (x, y, z) = (Double(sample.x), Double(sample.y), Double(sample.z))
-            guard let g = gravity, sample.t - lastT <= sampleGapReset else {
+            guard let g = gravity, sample.t - lastT <= BumpSignal.sampleGapReset else {
                 gravity = (x, y, z)
                 lastT = sample.t
                 warm = 0
-                continue
+                return 0
             }
             let dt = sample.t - lastT
-            guard dt > 0 else { continue }
+            guard dt > 0 else { return 0 }
             lastT = sample.t
 
+            var level: Float = 0
             let norm = (g.x * g.x + g.y * g.y + g.z * g.z).squareRoot()
-            if warm >= warmup, gravityNormRange.contains(norm) {
-                levels[i] = Float(abs((x - g.x) * g.x + (y - g.y) * g.y + (z - g.z) * g.z) / norm)
+            if warm >= BumpSignal.warmup, BumpSignal.gravityNormRange.contains(norm) {
+                level = Float(abs((x - g.x) * g.x + (y - g.y) * g.y + (z - g.z) * g.z) / norm)
             }
 
-            let alpha = 1 - exp(-dt / gravityTau)
+            let alpha = 1 - exp(-dt / BumpSignal.gravityTau)
             gravity = (g.x + alpha * (x - g.x), g.y + alpha * (y - g.y), g.z + alpha * (z - g.z))
             warm += dt
+            return level
         }
-        return levels
+    }
+
+    /// Jolt size in m/s² for each sample, in order. Zero while the detector is warming up.
+    static func levels(for samples: [SensorSample]) -> [Float] {
+        var detector = Detector()
+        return samples.map { detector.update($0) }
     }
 
     /// Jolts closer together than this are one bump ringing, not separate bumps.

@@ -28,7 +28,9 @@ class BumpHoldExt:
     self.bump_hold = BumpHold(CarControllerParams.STEER_STEP * DT_CTRL, on_event=self._log_bump_hold_event)
     self._bump_hold_sock = None
     self._bump_hold_faulted = False
-    self.bumpHoldActive = False
+    # Published in controllerStateBP (bp_card_publisher.py).
+    self.bumpHoldActive = False   # the last lateral tick ran on held inputs
+    self.bumpHoldLevel = 0.0      # m/s^2: largest jolt in the newest accelerometer samples
 
   @staticmethod
   def _log_bump_hold_event(name, **info):
@@ -37,6 +39,7 @@ class BumpHoldExt:
   def _bump_hold_fault(self, where):
     self._bump_hold_faulted = True
     self.bumpHoldActive = False
+    self.bumpHoldLevel = 0.0
     self.bump_hold.configure(False, THRESHOLD_DEFAULT, HOLD_MS_DEFAULT)
     cloudlog.exception(f"bump hold disabled for this drive: fault in {where}")
 
@@ -53,11 +56,14 @@ class BumpHoldExt:
         )
 
       if not self.bump_hold.enabled:
+        self.bumpHoldActive = False
+        self.bumpHoldLevel = 0.0
         return
       if self._bump_hold_sock is None:
         self._bump_hold_sock = messaging.sub_sock('accelerometer', conflate=False)
 
       # Every sample matters for catching a short spike, so drain rather than take the latest.
+      peak = None
       for msg in messaging.drain_sock(self._bump_hold_sock):
         event = msg.accelerometer
         if event.which() != 'acceleration':
@@ -67,6 +73,9 @@ class BumpHoldExt:
           continue
         t_ns = event.timestamp if event.timestamp > 0 else msg.logMonoTime
         self.bump_hold.add_sample(t_ns * 1e-9, v[0], v[1], v[2])
+        peak = max(peak or 0.0, self.bump_hold.detector.level)
+      if peak is not None:
+        self.bumpHoldLevel = peak
     except Exception:
       self._bump_hold_fault("update_bump_hold")
 
@@ -96,7 +105,7 @@ class BumpHoldExt:
         and not CS.out.standstill
       )
       curvature, held_model = self.bump_hold.step(float(actuators.curvature), model, allowed, float(CS.out.vEgoRaw))
-      self.bumpHoldActive = self.bump_hold.active
+      self.bumpHoldActive = self.bump_hold.holding
       if held_model is model and curvature == actuators.curvature:
         return actuators, model
 

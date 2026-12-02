@@ -117,10 +117,34 @@ def _refresh_settings_cache() -> dict:
     "bmsPredictedCurvatureBlendRatioHigh": _get_float(p, "pc_blend_ratio_high_C_UI_curv", 0.4),
     "bmsPredictedCurvatureBlendRatioLow":  _get_float(p, "pc_blend_ratio_low_C_UI_curv", 0.4),
     "bmsCenteringPidGain":             _get_float(p, "LC_PID_gain_UI_curv", 3.0),
+    # --- Bump hold ---
+    "bmsBumpHoldEnabled":              _get_bool(p, "FordBumpHoldEnabled"),
+    "bmsBumpHoldSensitivity":          _get_float(p, "FordBumpHoldThreshold", 3.0),
+    "bmsBumpHoldTimeMs":               max(0, min(65535, int(_get_float(p, "FordBumpHoldTimeMs", 300.0)))),
   }
 
 
-def publish_controller_state_bp(CI, pm):
+def _copy_car_state(cs_bp, CS) -> None:
+  """carState values for the tuner stream -- see the cs* fields in custom.capnp ControllerStateBP."""
+  cruise = CS.cruiseState
+  cs_bp.csVEgo = float(CS.vEgo)
+  cs_bp.csAEgo = float(CS.aEgo)
+  cs_bp.csSteeringAngleDeg = float(CS.steeringAngleDeg)
+  cs_bp.csSteeringRateDeg = float(CS.steeringRateDeg)
+  cs_bp.csSteeringTorque = float(CS.steeringTorque)
+  cs_bp.csSteeringTorqueEps = float(CS.steeringTorqueEps)
+  cs_bp.csSteeringPressed = bool(CS.steeringPressed)
+  cs_bp.csYawRate = float(CS.yawRate)
+  cs_bp.csGasPressed = bool(CS.gasPressed)
+  cs_bp.csBrakePressed = bool(CS.brakePressed)
+  cs_bp.csLeftBlinker = bool(CS.leftBlinker)
+  cs_bp.csRightBlinker = bool(CS.rightBlinker)
+  cs_bp.csStandstill = bool(CS.standstill)
+  cs_bp.csCruiseEnabled = bool(cruise.enabled)
+  cs_bp.csCruiseSpeed = float(cruise.speed)
+
+
+def publish_controller_state_bp(CI, pm, CS=None):
   """Publish controllerStateBP if the car controller reports lateralUncertainty."""
   global _settings_last_read, _settings_cache
   if hasattr(CI.CC, "lateralUncertainty"):
@@ -138,6 +162,17 @@ def publish_controller_state_bp(CI, pm):
       cs_bp.activeLateralMode = structs.ControllerStateBP.LateralMode.angle
     else:
       cs_bp.activeLateralMode = structs.ControllerStateBP.LateralMode.curvature
+
+    # BluePilot: bump hold, as the car controller ran it (not the params).
+    cs_bp.bumpHoldActive = bool(getattr(CI.CC, "bumpHoldActive", False))
+    cs_bp.bumpHoldLevel = float(getattr(CI.CC, "bumpHoldLevel", 0.0))
+
+    # BluePilot: carState values for the tuner stream. Never let a bad value stop the publish.
+    if CS is not None:
+      try:
+        _copy_car_state(cs_bp, CS)
+      except Exception:
+        pass
 
     # BluePilot: settings snapshot -- refreshed at most every _SETTINGS_INTERVAL s so Params
     # reads don't add latency to every card.py tick.

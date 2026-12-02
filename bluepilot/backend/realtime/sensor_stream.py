@@ -2,40 +2,188 @@
 """
 BluePilot Sensor Stream
 
-Streams raw IMU samples (as published by sensord) to a client over a plain,
-long-lived HTTP response. Read-only: nothing here writes params or publishes
-cereal messages, so it cannot influence driving.
+Streams live measurements to a client over a plain, long-lived HTTP response: raw IMU samples
+(as published by sensord) and, on request, what the car and the controls are doing (steering,
+engagement, commanded and applied curvature, bump hold, lane lines, lead, ...). Read-only:
+nothing here writes params or publishes cereal messages, so it cannot influence driving.
 
 Wire format is newline-delimited JSON (one object per line), chosen so it needs
 nothing beyond the Python stdlib on the device and URLSession on the phone:
 
-    {"type":"hello","version":1,"services":["accelerometer"],"units":{...},"frame_hz":25}
-    {"type":"samples","accelerometer":[[t,x,y,z], ...]}      # t = seconds, device monotonic clock
-    {"type":"status","onroad":true,"alive":{"accelerometer":true}}
+    {"type":"hello","version":1,"services":["accelerometer","car"],"frame_hz":25,
+     "columns":{"accelerometer":["t","x","y","z"],"car":["t","vEgo",...]},"units":{...}}
+    {"type":"samples","accelerometer":[[t,x,y,z], ...],"car":[[t,vEgo,...], ...]}
+    {"type":"status","onroad":true,"alive":{"accelerometer":true,"car":true}}
 
-Samples are batched into frames (default 25 per second) rather than sent one
-line per 104 Hz sample. Every sample is still delivered; only the packaging is
-batched.
+Each requested channel (see CHANNELS) is read from one cereal service. Every row starts with
+t, in seconds on the device's monotonic clock, followed by that channel's columns in the order
+"hello" lists them. Flags are 0/1.
 
-sensord only runs while the car is on, so offroad the stream stays open and
-carries nothing but "status" lines with alive=false.
+Rows are batched into frames (default 25 per second) rather than sent one line per message.
+Every message is still delivered; only the packaging is batched.
+
+The format only ever grows: new channels and new trailing columns are added without bumping
+"version", so an older app keeps working against a newer device. A client finds out what it
+is getting from "services" and "columns" in the hello line.
+
+These services only run while the car is on, so offroad the stream stays open and carries
+nothing but "status" lines with alive=false.
 """
 
+import collections
 import json
 import logging
 import socket
 import threading
 import time
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from operator import attrgetter
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
+# Additive changes (new channels, new trailing columns) do not bump this. See the module docstring.
 PROTOCOL_VERSION = 1
 
-# service -> (SensorEventData union field, units)
-STREAMABLE_SERVICES: Dict[str, Tuple[str, str]] = {
-    "accelerometer": ("acceleration", "m/s^2"),
-    "gyroscope": ("gyroUncalibrated", "rad/s"),
+FLAG = "flag"   # column kind: bool, sent as 0/1
+ENUM = "enum"   # column kind: capnp enum, sent as its ordinal
+
+
+class Column(NamedTuple):
+    name: str
+    unit: str
+    kind: object   # int = decimal places to keep, or FLAG / ENUM
+
+
+class Channel(NamedTuple):
+    service: str                                    # cereal service this channel reads
+    columns: Tuple[Column, ...]                     # the values that follow t in each row
+    read: Callable[[object], Optional[Sequence]]    # cereal event -> (t_seconds, *values), None to skip
+
+
+def _imu_channel(service: str, field: str, unit: str) -> Channel:
+    def read(msg):
+        evt = getattr(msg, service)
+        if evt.which() != field:
+            return None
+        v = getattr(evt, field).v
+        if len(v) < 3:
+            return None
+        # evt.timestamp is the IRQ time of the sample; logMonoTime is when it was published.
+        t_ns = evt.timestamp if evt.timestamp > 0 else msg.logMonoTime
+        return (t_ns * 1e-9, v[0], v[1], v[2])
+
+    return Channel(service, (Column("x", unit, 4), Column("y", unit, 4), Column("z", unit, 4)), read)
+
+
+def _struct_channel(service: str, spec: Sequence[Tuple[str, str, str, object]]) -> Channel:
+    """spec rows are (column name, attribute path under the service's struct, unit, kind)."""
+    get = attrgetter("logMonoTime", *(f"{service}.{path}" for _, path, _, _ in spec))
+
+    def read(msg):
+        values = get(msg)
+        return (values[0] * 1e-9,) + values[1:]
+
+    return Channel(service, tuple(Column(name, unit, kind) for name, _, unit, kind in spec), read)
+
+
+# Channel name (what a client asks for and gets back) -> where it comes from.
+# The first two are raw sensord output at 104 Hz. "car", "control", "output" and "bp" are
+# 100 Hz; the rest are 20 Hz.
+CHANNELS: Dict[str, Channel] = {
+    "accelerometer": _imu_channel("accelerometer", "acceleration", "m/s^2"),
+    "gyroscope": _imu_channel("gyroscope", "gyroUncalibrated", "rad/s"),
+
+    # What the car reports. steeringPressed is the same driver-torque flag that bump hold and
+    # the lateral code use for "hands on the wheel".
+    #
+    # These are carState values, but they are NOT read from carState: that service already has
+    # about as many subscribers as msgq allows (see SharedSubscriptions), so card.py copies them
+    # into controllerStateBP (the cs* fields) and they are read from there.
+    "car": _struct_channel("controllerStateBP", (
+        ("vEgo", "csVEgo", "m/s", 3),
+        ("aEgo", "csAEgo", "m/s^2", 3),
+        ("steeringAngleDeg", "csSteeringAngleDeg", "deg", 2),
+        ("steeringRateDeg", "csSteeringRateDeg", "deg/s", 2),
+        ("steeringTorque", "csSteeringTorque", "car units", 3),
+        ("steeringTorqueEps", "csSteeringTorqueEps", "car units", 3),
+        ("steeringPressed", "csSteeringPressed", "", FLAG),
+        ("yawRate", "csYawRate", "rad/s", 5),
+        ("gasPressed", "csGasPressed", "", FLAG),
+        ("brakePressed", "csBrakePressed", "", FLAG),
+        ("leftBlinker", "csLeftBlinker", "", FLAG),
+        ("rightBlinker", "csRightBlinker", "", FLAG),
+        ("standstill", "csStandstill", "", FLAG),
+        ("cruiseEnabled", "csCruiseEnabled", "", FLAG),
+        ("cruiseSpeed", "csCruiseSpeed", "m/s", 2),
+    )),
+
+    # What controlsd asked the car to do.
+    "control": _struct_channel("carControl", (
+        ("enabled", "enabled", "", FLAG),
+        ("latActive", "latActive", "", FLAG),
+        ("longActive", "longActive", "", FLAG),
+        ("curvature", "actuators.curvature", "1/m", 6),
+        ("accel", "actuators.accel", "m/s^2", 3),
+        ("steeringAngleDeg", "actuators.steeringAngleDeg", "deg", 2),
+        ("currentCurvature", "currentCurvature", "1/m", 6),
+    )),
+
+    # What the car controller actually sent, after its own limits.
+    "output": _struct_channel("carOutput", (
+        ("curvature", "actuatorsOutput.curvature", "1/m", 6),
+        ("accel", "actuatorsOutput.accel", "m/s^2", 3),
+        ("steeringAngleDeg", "actuatorsOutput.steeringAngleDeg", "deg", 2),
+        ("gas", "actuatorsOutput.gas", "", 3),
+        ("brake", "actuatorsOutput.brake", "", 3),
+    )),
+
+    # BluePilot car controller state, including bump hold.
+    "bp": _struct_channel("controllerStateBP", (
+        ("bumpHoldActive", "bumpHoldActive", "", FLAG),
+        ("bumpHoldLevel", "bumpHoldLevel", "m/s^2", 3),
+        ("lateralUncertainty", "lateralUncertainty", "", 4),
+        ("angleRateLimited", "angleRateLimited", "", FLAG),
+        ("curvatureRateLimited", "curvatureRateLimited", "", FLAG),
+        ("curvatureDeviationLimited", "curvatureDeviationLimited", "", FLAG),
+        ("humanTurnLateralPaused", "humanTurnLateralPaused", "", FLAG),
+        ("stallBlipActive", "stallBlipActive", "", FLAG),
+        ("activeLateralMode", "activeLateralMode", "0 openpilot, 1 curvature, 2 angle", ENUM),
+    )),
+
+    # The driving model's view of the lane, and what it wants next.
+    "model": _struct_channel("drivingModelData", (
+        ("laneLeftY", "laneLineMeta.leftY", "m", 3),
+        ("laneRightY", "laneLineMeta.rightY", "m", 3),
+        ("laneLeftProb", "laneLineMeta.leftProb", "", 3),
+        ("laneRightProb", "laneLineMeta.rightProb", "", 3),
+        ("desiredCurvature", "action.desiredCurvature", "1/m", 6),
+        ("desiredAcceleration", "action.desiredAcceleration", "m/s^2", 3),
+        ("laneChangeState", "meta.laneChangeState", "0 off, 1 pre, 2 starting, 3 finishing", ENUM),
+        ("laneChangeDirection", "meta.laneChangeDirection", "0 none, 1 left, 2 right", ENUM),
+    )),
+
+    "lead": _struct_channel("radarState", (
+        ("status", "leadOne.status", "", FLAG),
+        ("dRel", "leadOne.dRel", "m", 2),
+        ("vRel", "leadOne.vRel", "m/s", 2),
+        ("vLead", "leadOne.vLead", "m/s", 2),
+        ("aLeadK", "leadOne.aLeadK", "m/s^2", 2),
+    )),
+
+    "plan": _struct_channel("longitudinalPlan", (
+        ("aTarget", "aTarget", "m/s^2", 3),
+        ("hasLead", "hasLead", "", FLAG),
+        ("shouldStop", "shouldStop", "", FLAG),
+        ("allowThrottle", "allowThrottle", "", FLAG),
+        ("allowBrake", "allowBrake", "", FLAG),
+    )),
+
+    "params": _struct_channel("liveParameters", (
+        ("roll", "roll", "rad", 5),
+        ("angleOffsetDeg", "angleOffsetDeg", "deg", 3),
+        ("steerRatio", "steerRatio", "", 3),
+        ("stiffnessFactor", "stiffnessFactor", "", 3),
+    )),
 }
 DEFAULT_SERVICES = ("accelerometer",)
 
@@ -48,50 +196,131 @@ ALIVE_TIMEOUT_S = 0.5      # no sample for this long -> service reported as not 
 SEND_TIMEOUT_S = 5.0       # drop clients whose socket stays blocked this long
 MAX_CONCURRENT_STREAMS = 3
 
-# (service, t_seconds, x, y, z)
-Sample = Tuple[str, float, float, float, float]
+# (channel, (t_seconds, value, ...)) with the values in the channel's column order
+Sample = Tuple[str, Sequence]
 
 _active_streams = 0
 _active_streams_lock = threading.Lock()
 
 
-class CerealSensorSource:
-    """Reads sensor events from sensord's cereal sockets without conflation."""
+class SharedSubscriptions:
+    """
+    One cereal subscription per service for the whole process, shared by every stream.
 
-    def __init__(self, services: Iterable[str]):
-        # Imported lazily so this module stays importable off-device (tests, mock server).
-        import cereal.messaging as messaging
+    msgq gives each service 15 subscriber slots and never frees one. A slot is only ever
+    reclaimed by throwing out ALL of that service's subscribers when a 16th turns up, after
+    which the live ones rejoin and miss whatever was published in between. A socket per client
+    connection would burn a slot on every reconnect of the app, and keep doing that to the
+    car's own processes. So each service is subscribed to once, the first time a stream wants
+    it, and that socket is kept for the life of the process. However many clients connect and
+    reconnect, the portal holds one slot per service.
+
+    For the same reason nothing here may read carState, which already has around 14
+    subscribers; see the "car" channel.
+    """
+
+    # Rows a client may fall behind by before its oldest are dropped. About 5 s of every channel.
+    PENDING_LIMIT = 5000
+
+    def __init__(self, messaging=None):
         self._messaging = messaging
-        self._socks = {s: messaging.sub_sock(s, conflate=False) for s in services}
+        self._lock = threading.Lock()
+        self._socks: Dict[str, object] = {}                             # service -> socket, never closed
+        self._broken: set = set()                                       # channels that could not be read
+        self._pending: Dict[object, Tuple[frozenset, collections.deque]] = {}   # client -> (its channels, its rows)
+
+    def _drain(self, service: str) -> list:
+        if self._messaging is None:
+            # Imported lazily so this module stays importable off-device (tests, mock server).
+            import cereal.messaging as messaging
+            self._messaging = messaging
+        sock = self._socks.get(service)
+        if sock is None:
+            sock = self._socks[service] = self._messaging.sub_sock(service, conflate=False)
+        return self._messaging.drain_sock(sock)
+
+    def attach(self, channels: Iterable[str]) -> object:
+        client = object()
+        with self._lock:
+            if not self._pending:
+                # Nobody was listening, so the sockets hold whatever built up since the last
+                # client left. A new client wants what happens from now on.
+                for service in list(self._socks):
+                    try:
+                        self._drain(service)
+                    except Exception:
+                        pass
+            self._pending[client] = (frozenset(channels), collections.deque(maxlen=self.PENDING_LIMIT))
+        return client
+
+    def detach(self, client: object) -> None:
+        with self._lock:
+            self._pending.pop(client, None)
+
+    def poll(self, client: object) -> List[Sample]:
+        """Everything published since this client last asked. Also feeds the other clients' queues."""
+        with self._lock:
+            if client not in self._pending:
+                return []
+
+            by_service: Dict[str, List[str]] = {}
+            for channels, _ in self._pending.values():
+                for channel in channels:
+                    if channel not in self._broken and channel not in by_service.setdefault(CHANNELS[channel].service, []):
+                        by_service[CHANNELS[channel].service].append(channel)
+
+            for service, channels in by_service.items():
+                try:
+                    msgs = self._drain(service)
+                except Exception:
+                    # One service that can't be read must not take the others down with it.
+                    logger.exception(f"Sensor stream: dropping {channels}, cannot read {service}")
+                    self._broken.update(channels)
+                    continue
+                for channel in channels:
+                    read = CHANNELS[channel].read
+                    queues = [queue for wanted, queue in self._pending.values() if channel in wanted]
+                    try:
+                        for msg in msgs:
+                            values = read(msg)
+                            if values is not None:
+                                for queue in queues:
+                                    queue.append((channel, values))
+                    except Exception:
+                        logger.exception(f"Sensor stream: dropping channel {channel}")
+                        self._broken.add(channel)
+
+            queue = self._pending[client][1]
+            out = list(queue)
+            queue.clear()
+            return out
+
+
+_shared_subscriptions = SharedSubscriptions()
+
+
+class CerealSensorSource:
+    """One stream's view of the device's live messages. See SharedSubscriptions."""
+
+    def __init__(self, services: Iterable[str], subscriptions: Optional[SharedSubscriptions] = None):
+        self._subscriptions = subscriptions or _shared_subscriptions
+        self._client = self._subscriptions.attach(services)
 
     def poll(self) -> List[Sample]:
-        out: List[Sample] = []
-        for service, sock in self._socks.items():
-            field = STREAMABLE_SERVICES[service][0]
-            for msg in self._messaging.drain_sock(sock):
-                evt = getattr(msg, service)
-                if evt.which() != field:
-                    continue
-                v = getattr(evt, field).v
-                if len(v) < 3:
-                    continue
-                # evt.timestamp is the IRQ time of the sample; logMonoTime is when it was published.
-                t_ns = evt.timestamp if evt.timestamp > 0 else msg.logMonoTime
-                out.append((service, t_ns * 1e-9, v[0], v[1], v[2]))
-        return out
+        return self._subscriptions.poll(self._client)
 
     def close(self) -> None:
-        self._socks.clear()
+        self._subscriptions.detach(self._client)
 
 
 def parse_services(raw: Optional[str]) -> List[str]:
-    """Parse a comma separated ?services= value, keeping only streamable services."""
+    """Parse a comma separated ?services= value, keeping only the channels this device has."""
     if not raw:
         return list(DEFAULT_SERVICES)
     picked = []
     for name in raw.split(","):
         name = name.strip()
-        if name in STREAMABLE_SERVICES and name not in picked:
+        if name in CHANNELS and name not in picked:
             picked.append(name)
     return picked or list(DEFAULT_SERVICES)
 
@@ -115,15 +344,28 @@ def hello_line(services: List[str], frame_hz: float) -> bytes:
         "type": "hello",
         "version": PROTOCOL_VERSION,
         "services": services,
-        "units": {s: STREAMABLE_SERVICES[s][1] for s in services},
+        "columns": {s: ["t"] + [c.name for c in CHANNELS[s].columns] for s in services},
+        "units": {s: ["s"] + [c.unit for c in CHANNELS[s].columns] for s in services},
         "frame_hz": frame_hz,
     })
 
 
+def _wire_value(value, kind):
+    if kind is FLAG:
+        return 1 if value else 0
+    if kind is ENUM:
+        return int(getattr(value, "raw", value))
+    value = round(value, kind)
+    # JSON has no NaN or Infinity; a strict parser would reject the whole line.
+    return value if value == value and abs(value) != float("inf") else None
+
+
 def samples_line(samples: List[Sample]) -> bytes:
     frame: Dict[str, list] = {"type": "samples"}
-    for service, t, x, y, z in samples:
-        frame.setdefault(service, []).append([round(t, 4), round(x, 4), round(y, 4), round(z, 4)])
+    for channel, values in samples:
+        row = [round(values[0], 4)]
+        row.extend(_wire_value(v, c.kind) for v, c in zip(values[1:], CHANNELS[channel].columns))
+        frame.setdefault(channel, []).append(row)
     return _line(frame)
 
 

@@ -240,6 +240,28 @@ class ControllerStateBP:
   # --- Fingerprint ---
   bmsFingerprintForced: bool = False
   bmsFingerprint: str = ""
+  # --- Bump hold: live state off the car controller, then its menu items ---
+  bumpHoldActive: bool = False
+  bumpHoldLevel: float = 0.0
+  bmsBumpHoldEnabled: bool = False
+  bmsBumpHoldSensitivity: float = 3.0
+  bmsBumpHoldTimeMs: int = 300
+  # --- carState values copied for the tuner stream (see custom.capnp) ---
+  csVEgo: float = 0.0
+  csAEgo: float = 0.0
+  csSteeringAngleDeg: float = 0.0
+  csSteeringRateDeg: float = 0.0
+  csSteeringTorque: float = 0.0
+  csSteeringTorqueEps: float = 0.0
+  csSteeringPressed: bool = False
+  csYawRate: float = 0.0
+  csGasPressed: bool = False
+  csBrakePressed: bool = False
+  csLeftBlinker: bool = False
+  csRightBlinker: bool = False
+  csStandstill: bool = False
+  csCruiseEnabled: bool = False
+  csCruiseSpeed: float = 0.0
   # --- Lateral mode the car controller actually ran (not the param) ---
   activeLateralMode: 'ControllerStateBP.LateralMode' = field(default_factory=lambda: ControllerStateBP.LateralMode.openpilot)
 

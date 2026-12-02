@@ -187,6 +187,31 @@ class TestBumpHold(unittest.TestCase):
           break
       self.assertEqual(held, hold_ms // 50, hold_ms)
 
+  def test_holding_flag_matches_the_ticks_that_were_actually_held(self):
+    # `holding` is what gets published and shown to the driver, so it must be true on exactly
+    # the ticks that ran on held inputs -- including the last one, when `active` has already
+    # dropped, and a 50 ms hold that starts and ends inside a single tick.
+    for hold_ms in (50, 100, 300, 1000):
+      h = Harness(hold_ms=hold_ms)
+      h.tick()
+      self.assertFalse(h.hold.holding)
+      h.tick()
+      h.bump()
+      for _ in range(40):
+        _, model, live = h.tick()
+        self.assertEqual(h.hold.holding, model != live, hold_ms)
+
+  def test_holding_flag_clears_when_a_hold_is_cut_short(self):
+    h = Harness(hold_ms=1000)
+    h.tick()
+    h.tick()
+    h.bump()
+    h.tick()
+    self.assertTrue(h.hold.holding)
+    _, model, live = h.tick(allowed=False)
+    self.assertEqual(model, live)
+    self.assertFalse(h.hold.holding)
+
   def test_out_of_range_settings_cannot_stretch_the_hold(self):
     h = Harness(hold_ms=60_000)
     h.tick()

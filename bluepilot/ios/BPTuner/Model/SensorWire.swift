@@ -32,42 +32,73 @@ enum Axis: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The channels the app asks the portal for. A device on older software only knows the first
+/// two and leaves the rest out of its hello line, which is how the app finds out.
+enum StreamChannel {
+    static let accelerometer = "accelerometer"
+    static let gyroscope = "gyroscope"
+    /// carState: speed, steering angle, driver torque, pedals, blinkers.
+    static let car = "car"
+    /// carControl: whether steering and speed control are active, and what was asked for.
+    static let control = "control"
+    /// carOutput: what the car controller actually sent.
+    static let output = "output"
+    /// BluePilot controller state, including bump hold.
+    static let bp = "bp"
+    static let model = "model"
+    static let lead = "lead"
+    static let plan = "plan"
+    static let params = "params"
+
+    static let all = [accelerometer, gyroscope, car, control, output, bp, model, lead, plan, params]
+}
+
 /// A line of the portal's `/api/sensors/stream` response
 /// (see bluepilot/backend/realtime/sensor_stream.py for the format).
 enum SensorMessage: Equatable {
-    case hello(version: Int)
-    case samples([SensorSample])
-    case status(onroad: Bool, accelerometerAlive: Bool)
+    /// `columns` and `units` are per channel, both starting with the time column.
+    case hello(version: Int, services: [String], columns: [String: [String]], units: [String: [String]])
+    /// Rows per channel, each starting with the device time. A value the device could not
+    /// express as a number arrives as NaN.
+    case samples([String: [[Double]]])
+    case status(onroad: Bool, alive: [String: Bool])
 
     static let supportedVersion = 1
 
+    /// What the two IMU channels carry on a device too old to describe its channels.
+    private static let imuColumns = ["t", "x", "y", "z"]
+
     static func decode(line: String) -> SensorMessage? {
         guard let data = line.data(using: .utf8),
-              let envelope = try? JSONDecoder().decode(Envelope.self, from: data)
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = object["type"] as? String
         else { return nil }
 
-        switch envelope.type {
+        switch type {
         case "hello":
-            return .hello(version: envelope.version ?? 0)
-        case "samples":
-            let samples = (envelope.accelerometer ?? []).compactMap { row -> SensorSample? in
-                guard row.count >= 4 else { return nil }
-                return SensorSample(t: row[0], x: Float(row[1]), y: Float(row[2]), z: Float(row[3]))
+            let services = object["services"] as? [String] ?? []
+            var columns = object["columns"] as? [String: [String]] ?? [:]
+            for service in services where columns[service] == nil {
+                columns[service] = imuColumns
             }
-            return .samples(samples)
+            return .hello(version: object["version"] as? Int ?? 0,
+                          services: services,
+                          columns: columns,
+                          units: object["units"] as? [String: [String]] ?? [:])
+        case "samples":
+            var channels: [String: [[Double]]] = [:]
+            for (key, value) in object where key != "type" {
+                guard let rows = value as? [[Any]] else { continue }
+                channels[key] = rows.map { row in
+                    row.map { ($0 as? NSNumber)?.doubleValue ?? .nan }
+                }
+            }
+            return .samples(channels)
         case "status":
-            return .status(onroad: envelope.onroad ?? false,
-                           accelerometerAlive: envelope.alive?["accelerometer"] ?? false)
+            return .status(onroad: object["onroad"] as? Bool ?? false,
+                           alive: object["alive"] as? [String: Bool] ?? [:])
         default:
             return nil
         }
-    }
-
-    private struct Envelope: Decodable {
-        let type: String
-        let version: Int?
-        let accelerometer: [[Double]]?
-        let onroad: Bool?
-        let alive: [String: Bool]?
     }
 }
