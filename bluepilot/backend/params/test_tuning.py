@@ -124,6 +124,41 @@ class TestSetValue(unittest.TestCase):
             value = tuning.set_value(params, "custom_path_offset_curv", -0.5 + 0.05 * i)[0]["value"]
             self.assertEqual(value, round(value, 2))
 
+    def test_write_waits_until_the_value_is_stored(self):
+        # openpilot's Params stores a write in the background unless asked to block. The answer
+        # to the app, and a read straight afterwards, must both already show the new value.
+        class LazyParams(FakeParams):
+            def __init__(self, values=None):
+                super().__init__(values)
+                self.pending = []
+
+            def put(self, key, value, block=False):
+                if block:
+                    FakeParams.put(self, key, value)
+                else:
+                    self.pending.append((key, value))
+
+            def put_bool(self, key, value, block=False):
+                if block:
+                    FakeParams.put_bool(self, key, value)
+                else:
+                    self.pending.append((key, bool(value)))
+
+        params = LazyParams()
+        for key, value in (("FordSmoothGainStep_ang", True), ("FordHighwayLookaheadMs_ang", 80),
+                           ("FordHighSpeedDampening_ang", 0.75), ("FordPrefLateralControl", 1)):
+            body, status = tuning.set_value(params, key, value)
+            self.assertEqual((status, body["value"]), (200, value), key)
+            self.assertEqual(tuning.read_value(params, tuning.ITEMS[key]), value, f"{key} not stored yet when the answer went out")
+        self.assertEqual(params.pending, [], "a write was left to the background")
+
+    def test_answer_is_what_was_stored(self):
+        params = FakeParams()
+        body, status = tuning.set_value(params, "FordHighwayLookaheadMs_ang", 999)
+        self.assertEqual((status, body["value"]), (200, 150))
+        body, status = tuning.set_value(params, "custom_profile_curv", True)
+        self.assertEqual((status, body["value"], params.values["custom_profile_curv"]), (200, True, 1))
+
     def test_unknown_keys_are_refused(self):
         params = FakeParams()
         for key in ("OpenpilotEnabledToggle", "DongleId", "SshEnabled", "", None, 5, ["a"]):

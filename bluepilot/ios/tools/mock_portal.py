@@ -26,6 +26,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 from math import pi, sin
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -255,11 +256,20 @@ class MemoryParams:
     def get(self, key, return_default=False):
         return self._values.get(key)
 
-    def put(self, key, value):
-        self._values[key] = value
+    # Like openpilot's Params: a write lands a moment later unless block=True is asked for.
+    WRITE_DELAY_S = 0.15
 
-    def put_bool(self, key, value):
-        self._values[key] = bool(value)
+    def _store(self, key, value, block):
+        if block:
+            self._values[key] = value
+        else:
+            threading.Timer(self.WRITE_DELAY_S, self._values.__setitem__, (key, value)).start()
+
+    def put(self, key, value, block=False):
+        self._store(key, value, block)
+
+    def put_bool(self, key, value, block=False):
+        self._store(key, bool(value), block)
 
 
 def make_handler(offroad):

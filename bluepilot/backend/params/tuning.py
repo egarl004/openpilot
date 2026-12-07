@@ -236,13 +236,30 @@ def set_value(params, key: Any, value: Any) -> Tuple[Dict[str, Any], int]:
         return {"success": False, "error": str(e)}, 400
 
     try:
-        if item["storage"] == "bool":
-            params.put_bool(key, applied)
-        elif item["storage"] == "int":
-            params.put(key, int(applied))
-        else:
-            params.put(key, float(applied))
+        _write(params, item, applied)
     except Exception as e:
         return {"success": False, "error": f"The device could not save {item['title']}: {e}"}, 500
 
-    return {"success": True, "key": key, "value": read_value(params, item)}, 200
+    # Report what was written, not a read-back: see _write.
+    return {"success": True, "key": key, "value": applied}, 200
+
+
+def _write(params, item: Dict[str, Any], applied: Any) -> None:
+    """Store one control and wait until it is stored.
+
+    openpilot's Params.put / put_bool hand the write to a background thread and return at once
+    unless called with block=True. Without it, reading the control back straight away (or the
+    app refreshing a moment later) still saw the OLD value, so the app showed every change
+    bouncing back and needed it made twice, while the car had in fact taken the first one.
+    """
+    key = item["key"]
+    if item["storage"] == "bool":
+        put, stored = params.put_bool, bool(applied)
+    elif item["storage"] == "int":
+        put, stored = params.put, int(applied)
+    else:
+        put, stored = params.put, float(applied)
+    try:
+        put(key, stored, block=True)
+    except TypeError:
+        put(key, stored)   # a store with no block option (tests) writes at once anyway

@@ -31,6 +31,8 @@ final class TuningStore {
     /// overrule it: it used to, which left a switch showing off (and event clips recording
     /// it as off) while the device had it on.
     @ObservationIgnored private var lastWrite: [String: Int] = [:]
+    /// A pending re-read of the device, see `verifySoon`.
+    @ObservationIgnored private var verification: Task<Void, Never>?
     @ObservationIgnored private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
@@ -130,6 +132,9 @@ final class TuningStore {
                 if wanted[key] == value {
                     wanted[key] = nil
                     apply(applied, to: key)  // the device may have clamped or snapped it
+                    if applied != value {
+                        verifySoon()
+                    }
                 }
             } catch {
                 if wanted[key] == value {
@@ -140,6 +145,19 @@ final class TuningStore {
                     }
                 }
             }
+        }
+    }
+
+    /// The device answered a write with a different value than was asked for. Usually that is
+    /// clamping or snapping to a step, but device software before the write-and-wait fix
+    /// answered with the value from BEFORE the write, which then showed as the control bouncing
+    /// back. Ask again shortly so the screen ends up on what the device really holds.
+    private func verifySoon() {
+        verification?.cancel()
+        verification = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            await self.load(host: self.host)
         }
     }
 
