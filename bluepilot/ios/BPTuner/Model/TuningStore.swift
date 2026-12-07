@@ -24,10 +24,20 @@ final class TuningStore {
     @ObservationIgnored private var confirmed: [String: TuningValue] = [:]
     /// Newest value the user asked for that the device hasn't confirmed yet.
     @ObservationIgnored private var wanted: [String: TuningValue] = [:]
+    /// Counts every change the user makes and every answer the device gives to one.
+    @ObservationIgnored private var writeCount = 0
+    /// `writeCount` when each control was last changed or confirmed. A refresh that was already
+    /// on its way before then describes the device as it was BEFORE that write and must not
+    /// overrule it: it used to, which left a switch showing off (and event clips recording
+    /// it as off) while the device had it on.
+    @ObservationIgnored private var lastWrite: [String: Int] = [:]
     @ObservationIgnored private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
         config.waitsForConnectivity = false
+        // Settings must always come from the device itself, never from a remembered answer.
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
         return URLSession(configuration: config)
     }()
 
@@ -61,6 +71,7 @@ final class TuningStore {
         if sections.isEmpty {
             phase = .loading
         }
+        let writesBefore = writeCount
         do {
             let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse else { throw TuningError.notThePortal }
@@ -71,8 +82,15 @@ final class TuningStore {
             }
             guard host == self.host else { return }  // the address changed while this was in flight
 
-            confirmed = Dictionary(uniqueKeysWithValues: body.sections.flatMap(\.items).map { ($0.key, $0.value) })
+            // Controls written while this refresh was in flight: the device answered the write
+            // after it read the values in this response, so what the app already holds is newer.
+            let newer = confirmed.filter { (lastWrite[$0.key] ?? 0) > writesBefore }
+            confirmed = Dictionary(body.sections.flatMap(\.items).map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+                .merging(newer) { _, written in written }
             sections = body.sections
+            for (key, value) in newer {
+                apply(value, to: key)
+            }
             // Don't let a refresh stomp on a change that is still being written.
             for (key, value) in wanted {
                 apply(value, to: key)
@@ -94,6 +112,8 @@ final class TuningStore {
         apply(value, to: key)
         wanted[key] = value
         errors[key] = nil
+        writeCount += 1
+        lastWrite[key] = writeCount
         guard !saving.contains(key) else { return }  // the running write will pick up the new value
         saving.insert(key)
         Task { await flush(key) }
@@ -105,6 +125,8 @@ final class TuningStore {
             do {
                 let applied = try await post(key: key, value: value)
                 confirmed[key] = applied
+                writeCount += 1
+                lastWrite[key] = writeCount
                 if wanted[key] == value {
                     wanted[key] = nil
                     apply(applied, to: key)  // the device may have clamped or snapped it
