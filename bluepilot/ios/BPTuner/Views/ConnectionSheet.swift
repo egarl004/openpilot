@@ -30,6 +30,12 @@ struct ConnectionSheet: View {
                     Port \(String(DeviceAddress.defaultPort)) is assumed unless you add one.
                     """)
                 }
+                if let build = AppBuild.label {
+                    Section {
+                    } footer: {
+                        Text(build)
+                    }
+                }
             }
             .navigationTitle("Connection")
             .navigationBarTitleDisplayMode(.inline)

@@ -37,6 +37,10 @@ struct EventsScreen: View {
                                            description: Text("Tap Mark Event while driving to save what led up to that moment and the \(Int(EventStore.postSeconds)) seconds after."))
                         .listRowBackground(Color.clear)
                 }
+            } footer: {
+                if let build = AppBuild.label {
+                    Text(build)
+                }
             }
         }
         .toolbar {
