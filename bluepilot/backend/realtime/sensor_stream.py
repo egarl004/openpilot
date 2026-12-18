@@ -204,6 +204,9 @@ CHANNELS: Dict[str, Channel] = {
         ("predictedCurvature", "angPredictedCurvature", "1/m", 6),
         ("lookupTime", "angLookupTime", "s", 3),
         ("blend", "angBlend", "", 3),
+        ("request", "angRequest", "1/m", 6),
+        ("rollFiltered", "angRollFiltered", "1/m", 6),
+        ("precision", "latTxPrecision", "0 comfortable, 1 precise", INT),
     ), every=5),
 
     # The steering system's (PSCM) own status, read back off CAN.

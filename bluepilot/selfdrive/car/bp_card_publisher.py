@@ -124,6 +124,8 @@ def _refresh_settings_cache() -> dict:
     # --- Optional angle tuning (app only) ---
     "bmsSmoothGainStep":               _get_bool(p, "FordSmoothGainStep_ang"),
     "bmsHighwayLookaheadMs":           _get_int(p, "FordHighwayLookaheadMs_ang", 0),
+    "bmsRollFilter":                   max(0, min(100, _get_int(p, "FordRollFilter_ang", 0))),
+    "bmsComfortSteering":              _get_bool(p, "FordComfortSteering_ang"),
   }
 
 
@@ -157,6 +159,8 @@ def _copy_lateral_telemetry(cs_bp, CC, car_state) -> None:
     cs_bp.latTxPathOffset = float(tx[2])
     cs_bp.latTxCurvature = float(tx[3])
     cs_bp.latTxCurvatureRate = float(tx[4])
+    if len(tx) > 5:
+      cs_bp.latTxPrecision = max(0, min(255, int(tx[5])))
   debug = getattr(CC, "angDebug", None)
   if debug is not None:
     cs_bp.angKappaCmd = float(debug[0])
@@ -166,6 +170,9 @@ def _copy_lateral_telemetry(cs_bp, CC, car_state) -> None:
     cs_bp.angPredictedCurvature = float(debug[4])
     cs_bp.angLookupTime = float(debug[5])
     cs_bp.angBlend = float(debug[6])
+    if len(debug) > 8:
+      cs_bp.angRequest = float(debug[7])
+      cs_bp.angRollFiltered = float(debug[8])
   pscm = getattr(car_state, "pscm_telemetry", None)
   if pscm:
     cs_bp.pscmLatCtlStat = max(0, min(255, int(pscm["pscmLatCtlStat"])))

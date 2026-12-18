@@ -127,7 +127,7 @@ tab (AirDrop, Save to Files, Mail), or open the Files app: On My iPhone › BP T
 
 ## Experimental tuning (Angle mode)
 
-Two controls at the bottom of the Tuning tab. They exist only in the app, not on the comma
+Four controls at the bottom of the Tuning tab. They exist only in the app, not on the comma
 3X's own menu, and off and 0 are exactly the stock behavior.
 
 - **Smooth Gain Step**: Angle mode passes a smaller share of the steering request on
@@ -138,11 +138,26 @@ Two controls at the bottom of the Tuning tab. They exist only in the app, not on
   it. It does not apply during a lane change.
 - **Highway Lookahead**: 0 to 150 ms added to how far ahead the steering request reads the
   model's plan. Full effect above 55 mph, none below 25 mph.
+- **Roll Filter**: 0 to 100 %. Road clips show the wheel swinging about 0.8 times a second,
+  at every speed, and swinging further than the request does at that rate. This takes that
+  rate out of the request so the corrections stop feeding the swing. At 100 a swing in the
+  request is cut to a tenth. The cost is that slow changes, such as a curve arriving, are
+  answered later: about 0.18 s at 100, half that at 50. It cannot stop a swing the truck's
+  steering keeps going by itself with a steady request.
+- **Comfort Steering**: BluePilot asks the truck's steering system for its Precise response.
+  With this on it asks for Comfortable, which is what Ford's own lane centering uses and what
+  BluePilot already sends in the middle of a lane change. What the steering system does
+  differently is not documented; the switch is there to find out whether it swings less.
 
 The `steer` channel records what Smooth Gain Step would have chosen (`smoothCurvature`)
 next to what was actually used (`gainCurvature`) whether or not the switch is on, so a
 clip taken with it off shows what it would have done. The logic is in
 `opendbc_repo/opendbc/sunnypilot/car/ford/gain_schedule.py`.
+
+In the same way `request` is the steering request before the Roll Filter and `rollFiltered`
+is what the filter makes of it at 100 %, recorded at any setting, and `precision` is what
+was sent to the steering system (0 comfortable, 1 precise). The filter is in
+`opendbc_repo/opendbc/sunnypilot/car/ford/roll_filter.py`.
 
 ## Bump hold
 

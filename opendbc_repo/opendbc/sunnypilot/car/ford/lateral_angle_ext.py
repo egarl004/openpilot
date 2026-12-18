@@ -42,6 +42,7 @@ from opendbc.sunnypilot.car.ford.lateral_curv_ext import LateralResult
 from opendbc.sunnypilot.car.ford.gain_schedule import AHEAD_TIMES_S, GainSchedule, highway_lookahead_s, sanitize_lookahead_ms
 from opendbc.sunnypilot.car.ford.human_turn import HumanTurnDetector
 from opendbc.sunnypilot.car.ford.lane_center_trim import LaneCenterTrim
+from opendbc.sunnypilot.car.ford import roll_filter
 from opendbc.sunnypilot.car.ford.values_ext import BP_ANGLE_LIMITS
 from selfdrive.modeld.constants import ModelConstants
 
@@ -218,6 +219,19 @@ class LateralAngleExt:
     self.bp_gain_curvature = 0.0        # curvature the gain was chosen from
     self.bp_smooth_curvature = 0.0      # what gain_schedule would choose it from
     self.bp_angle_gain = 0.0            # curvature_factor applied
+    # BluePilot: two more optional settings, both off by default.
+    #   roll_filter_percent -- how much of the roll filter's output replaces the command
+    #                          (roll_filter.py). ``FordRollFilter_ang``, 0 to 100.
+    #   comfort_steering    -- ask the PSCM for its Comfortable response instead of Precise.
+    #                          ``FordComfortSteering_ang``.
+    self.roll_filter_percent = 0
+    self.comfort_steering = False
+    # Like gain_schedule: runs every active tick so its output is always published, and is only
+    # read back into the command when roll_filter_percent is above 0.
+    self.roll_filter = roll_filter.RollFilter(_STEER_DT)
+    self._roll_filter_ticked = False    # did it run on the previous lateral tick?
+    self.bp_request = 0.0               # command before the roll filter and the deviation clip
+    self.bp_roll_filtered = 0.0         # what the roll filter makes of it at 100 %
 
   def update_angle_params(self, params):
     """Sets per-platform gain defaults and reads user angle-tuning params."""
@@ -278,15 +292,26 @@ class LateralAngleExt:
         self.highway_lookahead_ms = sanitize_lookahead_ms(params.get("FordHighwayLookaheadMs_ang", return_default=True))
       except Exception:
         self.highway_lookahead_ms = 0
+      # BluePilot: roll filter and comfort steering. Unset or unreadable means 0 / off, i.e. stock.
+      try:
+        self.roll_filter_percent = roll_filter.sanitize_percent(params.get("FordRollFilter_ang", return_default=True))
+      except Exception:
+        self.roll_filter_percent = 0
+      try:
+        self.comfort_steering = bool(params.get_bool("FordComfortSteering_ang"))
+      except Exception:
+        self.comfort_steering = False
 
   def angle_debug(self):
     """BluePilot: how the last active tick arrived at its path angle, for controllerStateBP.
-    (kappa_cmd, gain, gain curvature, smooth-schedule curvature, predicted curvature, lookup time, blend)
+    (kappa_cmd, gain, gain curvature, smooth-schedule curvature, predicted curvature, lookup time, blend,
+     request before the roll filter, roll filter output)
     Telemetry only. Returns None rather than raise."""
     try:
       return (float(self.bp_kappa_cmd), float(self.bp_angle_gain), float(self.bp_gain_curvature),
               float(self.bp_smooth_curvature), float(self.bp_predicted_curvature),
-              float(self.bp_curvature_lookup_time), float(self.bp_blend_used))
+              float(self.bp_curvature_lookup_time), float(self.bp_blend_used),
+              float(self.bp_request), float(self.bp_roll_filtered))
     except Exception:
       return None
 
@@ -302,6 +327,9 @@ class LateralAngleExt:
     # human-turn override, stall blip all return before reaching it).
     _gain_schedule_ticked_last = self._gain_schedule_ticked
     self._gain_schedule_ticked = False
+    # BluePilot: the same for the roll filter.
+    _roll_filter_ticked_last = self._roll_filter_ticked
+    self._roll_filter_ticked = False
 
     v_ego = float(CS.out.vEgoRaw)
     d_ref = pscm_d_ref_m(v_ego)
@@ -525,6 +553,11 @@ class LateralAngleExt:
       elif self.model.meta.laneChangeDirection == 2 and requested_curvature > 0:
         requested_curvature *= lane_change_factor
         precision = 0
+    # BluePilot: FordComfortSteering_ang asks the PSCM for its Comfortable response all the time,
+    # the setting stock Ford lane centering uses and the one this file already sends mid lane
+    # change just above. Off by default, which leaves Precise.
+    if self.comfort_steering:
+      precision = 0
     self.precision_type = precision
 
     # Use planner / predicted κ directly for the κ → path_angle map; we are not sending κ on CAN.
@@ -539,6 +572,23 @@ class LateralAngleExt:
       kappa_cmd, self.model, v_ego, self.enable_lane_positioning_ang,
       self.custom_path_offset_ang, self.lane_centering_strength_ang,
       CC.latActive, self.lane_change)
+
+    # BluePilot: roll filter (roll_filter.py) -- takes the 0.8 Hz content out of the command, by
+    # the share set in FordRollFilter_ang. Applied here, before the deviation clip below, so the
+    # filtered value passes through every limiter this file applies to kappa_cmd and the shadow
+    # curvature sent to ford.h is still the clipped value the path angle is built from. The
+    # filter always runs so its output is published either way; at 0 % kappa_cmd is untouched.
+    self.bp_request = kappa_cmd
+    self.bp_roll_filtered = kappa_cmd
+    try:
+      if not _roll_filter_ticked_last:
+        self.roll_filter.reset()
+      self.bp_roll_filtered = float(self.roll_filter.update(kappa_cmd))
+      self._roll_filter_ticked = True
+      if self.roll_filter_percent > 0:
+        kappa_cmd = float(roll_filter.apply(kappa_cmd, self.bp_roll_filtered, self.roll_filter_percent))
+    except Exception:
+      kappa_cmd = self.bp_request   # any fault here falls back to stock
 
     # BluePilot: clip kappa_cmd to current_curvature (measured, from yaw rate) +- CURVATURE_ERROR,
     # mirroring lateral_curv_ext.py's apply_ford_curvature_limits_ext exactly (same formula, same

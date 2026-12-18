@@ -287,6 +287,11 @@ class ControllerStateBP:
   epsDriverTorque: float = 0.0
   bmsSmoothGainStep: bool = False
   bmsHighwayLookaheadMs: int = 0
+  latTxPrecision: int = 0
+  angRequest: float = 0.0
+  angRollFiltered: float = 0.0
+  bmsRollFilter: int = 0
+  bmsComfortSteering: bool = False
   # --- Lateral mode the car controller actually ran (not the param) ---
   activeLateralMode: 'ControllerStateBP.LateralMode' = field(default_factory=lambda: ControllerStateBP.LateralMode.openpilot)
 

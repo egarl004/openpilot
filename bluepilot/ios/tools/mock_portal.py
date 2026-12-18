@@ -40,6 +40,7 @@ from bluepilot.backend.params import tuning  # noqa: E402
 from bluepilot.backend.realtime.sensor_stream import CHANNELS, handle_sensor_stream  # noqa: E402
 from opendbc.sunnypilot.car.ford.bump_hold import BumpHold  # noqa: E402
 from opendbc.sunnypilot.car.ford.gain_schedule import AHEAD_TIMES_S, GainSchedule, highway_lookahead_s  # noqa: E402
+from opendbc.sunnypilot.car.ford import roll_filter  # noqa: E402
 
 GRAVITY = 9.81
 LATERAL_STEP_S = 0.05   # the car controller's 20 Hz lateral tick
@@ -104,6 +105,7 @@ class SyntheticSensorSource:
         self._holding = False
         self._level = 0.0
         self._gain_schedule = GainSchedule(LATERAL_STEP_S)
+        self._roll_filter = roll_filter.RollFilter(LATERAL_STEP_S)
         self._slow_ticks = 0
 
     def _noise(self, sigma):
@@ -163,7 +165,9 @@ class SyntheticSensorSource:
     def _steer_row(self, t):
         """The angle-mode gain choice, worked out the way lateral_angle_ext.py does (Ranger tune)."""
         v, engaged = Drive.v_ego(t), Drive.engaged(t)
-        kappa = Drive.curvature(t + 0.1)
+        request = Drive.curvature(t + 0.1)
+        filtered = self._roll_filter.update(request)
+        kappa = roll_filter.apply(request, filtered, self._setting("FordRollFilter_ang", 0))
         share = min(max((v - 13.5) / (26.82 - 13.5), 0.0), 1.0)
         low = 1.0 + share * (0.95 * self._setting("FordHighSpeedDampening_ang", 1.0) - 1.0)
         high_slow = 1.30 * self._setting("FordLowSpeedFactor_ang", 1.0)
@@ -172,8 +176,9 @@ class SyntheticSensorSource:
         used = smooth if self._setting("FordSmoothGainStep_ang", False) else abs(kappa)
         gain = low + (high - low) * min(max((used - 0.0007) / 0.0003, 0.0), 1.0)
         lookup = 0.20 + highway_lookahead_s(self._setting("FordHighwayLookaheadMs_ang", 0), v)
+        precision = 0 if self._setting("FordComfortSteering_ang", False) else 1
         return (t, engaged, kappa * v * gain if engaged else 0.0, 0.0, 0.0, 0.0, kappa, gain, used, smooth,
-                Drive.curvature(t + lookup), lookup, 0.5)
+                Drive.curvature(t + lookup), lookup, 0.5, request, filtered, precision)
 
     def _slow(self, t, out):
         self._slow_ticks += 1

@@ -182,7 +182,8 @@ class TestControllerStateBPIsConsistent(unittest.TestCase):
     # "ang" + capital: angleRateLimited is an older field with its own publisher line.
     wanted = {name for name in capnp_fields() if re.match(r"latTx|ang[A-Z]|pscm|eps", name)}
     pscm = {name: 1 for name in wanted if name.startswith(("pscm", "eps"))}
-    CC = type("CC", (), {"latTx": (True, 0.02, 0.0, 0.0, 0.0), "angDebug": (1e-3, 0.56, 9e-4, 8e-4, 1.1e-3, 0.25, 0.5)})()
+    CC = type("CC", (), {"latTx": (True, 0.02, 0.0, 0.0, 0.0, 0),
+                         "angDebug": (1e-3, 0.56, 9e-4, 8e-4, 1.1e-3, 0.25, 0.5, 1.2e-3, 1.05e-3)})()
     CS = type("CS", (), {"pscm_telemetry": pscm})()
     out = type("Out", (), {})()
     copy(out, CC, CS)
@@ -191,6 +192,7 @@ class TestControllerStateBPIsConsistent(unittest.TestCase):
     for name, value in vars(out).items():
       self.assertIs(type(value), kinds[capnp_fields()[name][1]], name)
     self.assertEqual((out.latTxActive, out.latTxPathAngle, out.angGain, out.angLookupTime), (True, 0.02, 0.56, 0.25))
+    self.assertEqual((out.latTxPrecision, out.angRequest, out.angRollFiltered), (0, 1.2e-3, 1.05e-3))
 
   def test_lateral_telemetry_tolerates_a_controller_without_it(self):
     # Other brands' controllers, the stock path, or a car without the PSCM message.
@@ -198,9 +200,15 @@ class TestControllerStateBPIsConsistent(unittest.TestCase):
     out = type("Out", (), {})()
     copy(out, object(), object())
     self.assertEqual(vars(out), {})
-    CC = type("CC", (), {"latTx": (False, 0.0, 0.0, 1e-3, 0.0), "angDebug": None})()
+    CC = type("CC", (), {"latTx": (False, 0.0, 0.0, 1e-3, 0.0, 1), "angDebug": None})()
     copy(out, CC, type("CS", (), {"pscm_telemetry": None})())
     self.assertEqual(set(vars(out)), {name for name in capnp_fields() if name.startswith("latTx")})
+    # A controller still handing over the shorter tuples of the previous version.
+    older = type("Out", (), {})()
+    CC = type("CC", (), {"latTx": (True, 0.02, 0.0, 0.0, 0.0), "angDebug": (1e-3, 0.56, 9e-4, 8e-4, 1.1e-3, 0.25, 0.5)})()
+    copy(older, CC, object())
+    self.assertFalse({"latTxPrecision", "angRequest", "angRollFiltered"} & set(vars(older)))
+    self.assertEqual(older.angBlend, 0.5)
 
   def test_out_of_range_status_cannot_overflow_its_field(self):
     copy = self._function("_copy_lateral_telemetry")

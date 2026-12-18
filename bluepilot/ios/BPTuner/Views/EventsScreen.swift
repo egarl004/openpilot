@@ -197,6 +197,12 @@ private enum ClipFacts {
         if case .number(let ms)? = clip.tuning["FordHighwayLookaheadMs_ang"] {
             rows.append(("Highway lookahead", ms == 0 ? "Off" : "\(Int(ms)) ms"))
         }
+        if case .number(let percent)? = clip.tuning["FordRollFilter_ang"] {
+            rows.append(("Roll filter", percent == 0 ? "Off" : "\(Int(percent))%"))
+        }
+        if case .bool(let on)? = clip.tuning["FordComfortSteering_ang"] {
+            rows.append(("Comfort steering", on ? "On" : "Off"))
+        }
         let rowCount = clip.channels.values.reduce(0) { $0 + $1.rows.count }
         rows.append(("Data", "\(clip.channels.count) channels, \(rowCount.formatted()) rows"))
         return rows

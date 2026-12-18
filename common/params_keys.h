@@ -312,6 +312,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"FordHighSpeedDampening_ang", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
     {"FordSmoothGainStep_ang", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"FordHighwayLookaheadMs_ang", {PERSISTENT | BACKUP, INT, "0"}},
+    {"FordRollFilter_ang", {PERSISTENT | BACKUP, INT, "0"}},
+    {"FordComfortSteering_ang", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"BPLateralSchemeParamsMigratedV1", {PERSISTENT | BACKUP, STRING, "0"}},
 
     // BluePilot: angle-mode lane centering trim (advanced lane positioning) -- see

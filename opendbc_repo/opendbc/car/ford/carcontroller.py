@@ -80,9 +80,9 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHold
     LateralAngleExt.__init__(self, CP, CP_SP)
     BumpHoldExt.__init__(self, CP, CP_SP)
     # BluePilot: last lateral frame as sent (active, path_angle, path_offset, curvature,
-    # curvature_rate) and, in angle mode, LateralAngleExt.angle_debug(). Published in
+    # curvature_rate, precision) and, in angle mode, LateralAngleExt.angle_debug(). Published in
     # controllerStateBP for the tuner stream; nothing reads these back.
-    self.latTx = (False, 0.0, 0.0, 0.0, 0.0)
+    self.latTx = (False, 0.0, 0.0, 0.0, 0.0, 1)
     self.angDebug = None
     LongitudinalExt.__init__(self, CP, CP_SP)
     HudExt.__init__(self, CP, CP_SP)
@@ -174,7 +174,7 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHold
         else:
           can_sends.append(fordcan.create_lat_ctl_msg(self.packer, self.CAN, CC.latActive, 0., 0., -self.apply_curvature_last, 0.))
         # BluePilot: telemetry of the frame just sent (see __init__).
-        self.latTx = (bool(CC.latActive), 0.0, 0.0, float(self.apply_curvature_last), 0.0)
+        self.latTx = (bool(CC.latActive), 0.0, 0.0, float(self.apply_curvature_last), 0.0, 1)
         self.angDebug = None
       else:
         # BluePilot: select the BP lateral strategy by primary control variable.
@@ -234,7 +234,7 @@ class CarController(CarControllerBase, LateralCurvExt, LateralAngleExt, BumpHold
         # BluePilot: telemetry of the frame just sent (see __init__), in the lateral code's own
         # sign convention (the wire carries the negatives).
         self.latTx = (bool(lat_active), float(lat.path_angle), float(lat.path_offset),
-                      float(lat.apply_curvature), float(lat.curvature_rate))
+                      float(lat.apply_curvature), float(lat.curvature_rate), int(lat.precision_type))
         self.angDebug = LateralAngleExt.angle_debug(self) if (_angle_mode and lat_active) else None
 
     # send lka msg at 33Hz

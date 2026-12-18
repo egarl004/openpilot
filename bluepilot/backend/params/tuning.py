@@ -147,6 +147,13 @@ SECTIONS: List[Dict[str, Any]] = [
             _number("FordHighwayLookaheadMs_ang", "Highway Lookahead",
                     "Extra time the steering request looks ahead above 55 mph, fading out by 25 mph.",
                     0, 150, 10, unit="ms", integer=True, app_only=True),
+            _number("FordRollFilter_ang", "Roll Filter",
+                    "Takes the side-to-side swing, about 0.8 a second, out of the steering request. "
+                    "Higher removes more of it but answers slow changes later: about 0.18 s at 100.",
+                    0, 100, 10, unit="%", integer=True, app_only=True),
+            _toggle("FordComfortSteering_ang", "Comfort Steering",
+                    "Ask the truck's steering for its Comfortable response, the one Ford's own lane "
+                    "centering uses, in place of Precise.", app_only=True),
         ],
     },
 ]

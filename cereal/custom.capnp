@@ -608,6 +608,11 @@ struct ControllerStateBP @0xcd96dafb67a082d0 {
   epsDriverTorque @96 :Float32;  # Nm: EPAS_INFO DrvSte_Tq_Actl
   bmsSmoothGainStep @97 :Bool;  # FordSmoothGainStep_ang
   bmsHighwayLookaheadMs @98 :UInt8;  # FordHighwayLookaheadMs_ang
+  latTxPrecision @99 :UInt8;  # LatCtlPrecision_D_Rq as sent: 0 comfortable, 1 precise
+  angRequest @100 :Float32;  # 1/m: command before the roll filter and the deviation clip
+  angRollFiltered @101 :Float32;  # 1/m: what roll_filter.py makes of it at 100 % (runs whether or not it is used)
+  bmsRollFilter @102 :UInt8;  # FordRollFilter_ang, percent
+  bmsComfortSteering @103 :Bool;  # FordComfortSteering_ang
 
   enum LateralMode {
     openpilot @0;  # BP lateral bypassed (disable_BP_lat_UI)

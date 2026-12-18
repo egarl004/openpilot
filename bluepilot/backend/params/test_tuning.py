@@ -146,6 +146,7 @@ class TestSetValue(unittest.TestCase):
 
         params = LazyParams()
         for key, value in (("FordSmoothGainStep_ang", True), ("FordHighwayLookaheadMs_ang", 80),
+                           ("FordRollFilter_ang", 50), ("FordComfortSteering_ang", True),
                            ("FordHighSpeedDampening_ang", 0.75), ("FordPrefLateralControl", 1)):
             body, status = tuning.set_value(params, key, value)
             self.assertEqual((status, body["value"]), (200, value), key)
@@ -156,6 +157,8 @@ class TestSetValue(unittest.TestCase):
         params = FakeParams()
         body, status = tuning.set_value(params, "FordHighwayLookaheadMs_ang", 999)
         self.assertEqual((status, body["value"]), (200, 150))
+        body, status = tuning.set_value(params, "FordRollFilter_ang", 250)
+        self.assertEqual((status, body["value"]), (200, 100))
         body, status = tuning.set_value(params, "custom_profile_curv", True)
         self.assertEqual((status, body["value"], params.values["custom_profile_curv"]), (200, True, 1))
 
@@ -233,13 +236,20 @@ class TestSchemaConsistency(unittest.TestCase):
     def test_app_only_controls_match_the_code_that_reads_them(self):
         # No on-device menu to agree with, so their limits are checked against the controller instead.
         import importlib.util
-        path = os.path.join(REPO, "opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "gain_schedule.py")
-        spec = importlib.util.spec_from_file_location("gain_schedule", path)
-        gain_schedule = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gain_schedule)
+        def load(name):
+            path = os.path.join(REPO, "opendbc_repo", "opendbc", "sunnypilot", "car", "ford", f"{name}.py")
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+        gain_schedule, roll_filter = load("gain_schedule"), load("roll_filter")
 
         app_only = {key for key, item in tuning.ITEMS.items() if item.get("appOnly")}
-        self.assertEqual(app_only, {"FordSmoothGainStep_ang", "FordHighwayLookaheadMs_ang"})
+        self.assertEqual(app_only, {"FordSmoothGainStep_ang", "FordHighwayLookaheadMs_ang",
+                                    "FordRollFilter_ang", "FordComfortSteering_ang"})
+        strength = tuning.ITEMS["FordRollFilter_ang"]
+        self.assertEqual((strength["min"], strength["max"]), (0, roll_filter.MAX_PERCENT))
+        self.assertEqual(roll_filter.sanitize_percent(strength["max"]), strength["max"])
         lookahead = tuning.ITEMS["FordHighwayLookaheadMs_ang"]
         self.assertEqual((lookahead["min"], lookahead["max"]), (0, gain_schedule.LOOKAHEAD_MAX_MS))
         self.assertEqual(gain_schedule.sanitize_lookahead_ms(lookahead["max"]), lookahead["max"])
@@ -248,6 +258,8 @@ class TestSchemaConsistency(unittest.TestCase):
             defaults = dict(re.findall(r'\{"(\w+)",\s*\{[^,]+,\s*\w+,\s*"([^"]*)"', f.read()))
         self.assertEqual(defaults["FordSmoothGainStep_ang"], "0", "must ship switched off")
         self.assertEqual(defaults["FordHighwayLookaheadMs_ang"], "0", "must ship at stock")
+        self.assertEqual(defaults["FordRollFilter_ang"], "0", "must ship at stock")
+        self.assertEqual(defaults["FordComfortSteering_ang"], "0", "must ship switched off")
 
         with open(os.path.join(REPO, "opendbc_repo", "opendbc", "sunnypilot", "car", "ford", "lateral_angle_ext.py")) as f:
             reader = f.read()
