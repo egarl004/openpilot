@@ -12,9 +12,11 @@ wire formats cannot drift from the real thing:
                              the settings below.
   GET  /api/tuning           lateral tuning controls (params/tuning.py), held in memory
   POST /api/tuning/set
+  GET  /api/system/device-info   running commit and Wi-Fi name (system/identity.py)
 
   python3 bluepilot/ios/tools/mock_portal.py              # car "on", bumps every few seconds
   python3 bluepilot/ios/tools/mock_portal.py --offroad    # stream open, sensord "not running"
+  python3 bluepilot/ios/tools/mock_portal.py --commit <older commit>   # pretend to run an older commit
 
 The iOS Simulator reaches this at 127.0.0.1:8088.
 """
@@ -25,6 +27,7 @@ import math
 import os
 import random
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +41,7 @@ sys.path.insert(0, os.path.join(REPO, "opendbc_repo"))
 
 from bluepilot.backend.params import tuning  # noqa: E402
 from bluepilot.backend.realtime.sensor_stream import CHANNELS, handle_sensor_stream  # noqa: E402
+from bluepilot.backend.system import identity  # noqa: E402
 from opendbc.sunnypilot.car.ford.bump_hold import BumpHold  # noqa: E402
 from opendbc.sunnypilot.car.ford.gain_schedule import AHEAD_TIMES_S, GainSchedule, highway_lookahead_s  # noqa: E402
 from opendbc.sunnypilot.car.ford import roll_filter  # noqa: E402
@@ -277,8 +281,14 @@ class MemoryParams:
         self._store(key, bool(value), block)
 
 
-def make_handler(offroad):
+def git(*args):
+    return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True).stdout.strip()
+
+
+def make_handler(offroad, commit=None, ssid="Mock WiFi"):
     params = MemoryParams()
+    software = {"GitCommit": commit or git("rev-parse", "HEAD"), "GitBranch": git("rev-parse", "--abbrev-ref", "HEAD"),
+                "GitRemote": git("config", "remote.origin.url")}
 
     class MockPortalHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -297,6 +307,9 @@ def make_handler(offroad):
                 )
             elif parsed.path == "/api/tuning":
                 self.send_json(tuning.describe(params))
+            elif parsed.path == "/api/system/device-info":
+                wifi = {"wpa_state": "COMPLETED", "ssid": ssid}
+                self.send_json(identity.describe(software, lambda command: wifi))
             else:
                 self.send_error(404)
 
@@ -331,9 +344,11 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8088)
     parser.add_argument("--offroad", action="store_true", help="simulate the car being off (no samples)")
+    parser.add_argument("--commit", help="full commit hash to claim to be running (default: this checkout's)")
+    parser.add_argument("--ssid", default="Mock WiFi", help="Wi-Fi network name to claim to be on")
     args = parser.parse_args()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.offroad))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.offroad, args.commit, args.ssid))
     server.daemon_threads = True
     print(f"mock portal on http://{args.host}:{args.port}  ({'offroad' if args.offroad else 'onroad'})")
     try:

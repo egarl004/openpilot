@@ -18,6 +18,8 @@ struct RootView: View {
     @State private var stream = SensorStream()
     @State private var tuning = TuningStore()
     @State private var events = EventStore()
+    @State private var history = DeviceHistory()
+    @State private var software = SoftwareCheck()
     @State private var showingConnection = false
     @State private var eventsPath: [EventSummary.ID] = []
     @AppStorage("selectedTab") private var selectedTab: Tab = .sensors
@@ -41,6 +43,7 @@ struct RootView: View {
                                     bumpHoldEnabled: bumpHoldEnabled) { showingConnection = true }
                     .navigationTitle("Sensors")
                     .navigationBarTitleDisplayMode(.inline)
+                    .updateFlag(software) { showingConnection = true }
                     .safeAreaInset(edge: .bottom, spacing: 0) { eventBar }
             }
             .tabItem { Label("Sensors", systemImage: "waveform.path.ecg") }
@@ -50,6 +53,7 @@ struct RootView: View {
                 TuningScreen(store: tuning, host: stream.host) { showingConnection = true }
                     .navigationTitle("Tuning")
                     .navigationBarTitleDisplayMode(.inline)
+                    .updateFlag(software) { showingConnection = true }
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Change Address", systemImage: "antenna.radiowaves.left.and.right") {
@@ -66,6 +70,7 @@ struct RootView: View {
                 EventsScreen(events: events)
                     .navigationTitle("Events")
                     .navigationBarTitleDisplayMode(.inline)
+                    .updateFlag(software) { showingConnection = true }
                     .safeAreaInset(edge: .bottom, spacing: 0) { eventBar }
                     .navigationDestination(for: EventSummary.ID.self) { id in
                         EventDetailScreen(events: events, id: id)
@@ -77,7 +82,7 @@ struct RootView: View {
             .tag(Tab.events)
         }
         .sheet(isPresented: $showingConnection) {
-            ConnectionSheet(stream: stream)
+            ConnectionSheet(stream: stream, history: history, software: software)
         }
         .sheet(item: Binding(get: { events.needsLabel }, set: { events.needsLabel = $0 })) { event in
             EventLabelSheet(event: event) { kind, text in
@@ -102,6 +107,9 @@ struct RootView: View {
             // Load once per address even if the Tuning tab is never opened, so the Bump graph
             // can draw the device's actual Sensitivity.
             await tuning.load(host: stream.host)
+        }
+        .task(id: Connection(host: stream.host, isConnected: stream.isConnected)) {
+            await followConnection()
         }
         .onChange(of: deviceThreshold, initial: true) { _, threshold in
             stream.bumpThreshold = threshold ?? BumpSignal.defaultThreshold
@@ -134,6 +142,26 @@ struct RootView: View {
             events.mark(stream: stream, tuning: tuning)
         }
         #endif
+    }
+
+    private struct Connection: Equatable {
+        let host: String
+        let isConnected: Bool
+    }
+
+    /// Each time a device starts answering: remember it, then compare its software with GitHub,
+    /// and again every so often in case something is pushed while the app stays open.
+    private func followConnection() async {
+        let host = stream.host
+        software.select(host: host)
+        guard stream.isConnected else { return }
+        let identity = await software.identify(host: host)
+        guard !Task.isCancelled else { return }
+        history.record(address: host, ssid: identity?.ssid)
+        while !Task.isCancelled {
+            await software.check()
+            try? await Task.sleep(for: .seconds(15 * 60))
+        }
     }
 
     private var eventBar: some View {

@@ -27,6 +27,16 @@ enum DeviceAddress {
         url(for: input, path: "/") != nil
     }
 
+    /// The address the way it is listed and compared: no scheme, no path, and a port only if it isn't the usual one.
+    static func display(_ input: String) -> String {
+        guard let url = url(for: input, path: "/"), let host = url.host()?.lowercased() else {
+            return input.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let name = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host   // IPv6
+        let prefix = url.scheme == "https" ? "https://" : ""
+        return prefix + name + (url.port == defaultPort || url.port == nil ? "" : ":\(url.port!)")
+    }
+
     /// One-line explanation of a failed request to the portal.
     static func describe(_ error: Error) -> String {
         guard let urlError = error as? URLError else { return error.localizedDescription }

@@ -33,6 +33,30 @@ The graph, the tiles and Mark Event need the car on; the Tuning tab works with t
 An app newer than the comma 3X's software still connects: it gets the channels that
 software has, and says so under the tiles if hands and self-driving are missing.
 
+Network names in the connection history come from the comma 3X
+(`bluepilot/backend/system/identity.py`), so the app needs no location permission or Wi-Fi
+entitlement. A comma 3X with older software is listed as "Unknown network" until it is updated.
+
+## Connection history
+
+The Connection sheet lists every comma 3X the app has reached, by Wi-Fi network name and then
+address. Tap one to connect. The star moves it to **Favorites**, which are never dropped; the
+12 most recent others are kept. Swipe left to remove one. The same address on two networks is
+listed twice.
+
+## Update flag
+
+When the comma 3X isn't running the newest commit on its branch, a small orange arrow appears
+in the navigation bar. Tap it to see how many commits behind it is. The app reads the running
+commit from the comma 3X and compares it with the same repository and branch on GitHub (the ones
+the comma 3X was installed from), each time it connects and every 15 minutes after.
+
+- This works with device software from before this feature, too.
+- The phone needs internet and the repository has to be public. If GitHub can't be reached, the
+  flag keeps its last state and the sheet says why.
+- Only commits are compared. Files edited by hand on the comma 3X don't raise the flag.
+- An update that is downloaded but not installed still counts as needed.
+
 ## Run it on your iPhone
 
 1. Create `Config/Local.xcconfig` (git-ignored) with your signing details:
@@ -60,7 +84,7 @@ python3 bluepilot/ios/tools/mock_portal.py
 ```
 
 Then run the app in the iOS Simulator and connect to `127.0.0.1`. Add `--offroad`
-to the mock to see the car-off state.
+to the mock to see the car-off state, or `--commit <older commit>` to see the update flag.
 
 ## Using the graph
 
@@ -182,7 +206,7 @@ line just under the bumps you want it to react to and above ordinary road textur
 These run without a device:
 
 ```bash
-python3 -m unittest bluepilot.backend.realtime.test_sensor_stream bluepilot.backend.params.test_tuning bluepilot.selfdrive.car.test_bp_card_publisher
+python3 -m unittest bluepilot.backend.realtime.test_sensor_stream bluepilot.backend.params.test_tuning bluepilot.backend.system.test_identity bluepilot.selfdrive.car.test_bp_card_publisher
 ```
 
 ```bash

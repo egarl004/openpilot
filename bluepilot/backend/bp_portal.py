@@ -138,6 +138,7 @@ from bluepilot.backend.video import (
 
 # System metrics
 from bluepilot.backend.system import get_system_metrics
+from bluepilot.backend.system import identity  # running commit and Wi-Fi name for the iOS tuner app
 
 # Params management
 from bluepilot.backend.params.params_manager import (
@@ -1132,6 +1133,9 @@ class WebRoutesHandler(BaseHTTPRequestHandler):
                     except Exception as e:
                         logger.debug(f"Error reading SunnyPilot version: {e}")
                         device_info['sp_version'] = None
+
+                    # Running commit and Wi-Fi network name (iOS tuner app)
+                    device_info.update(identity.describe(params))
 
                     self.send_json_response(device_info)
                 except Exception as e:

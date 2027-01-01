@@ -54,6 +54,14 @@ final class SensorStream {
 
     var isRunning: Bool { task != nil }
 
+    /// The device is answering, whether or not the car is on.
+    var isConnected: Bool {
+        switch phase {
+        case .live, .waitingForSensor: true
+        case .idle, .connecting, .failed: false
+        }
+    }
+
     /// The newest time on the device's clock that any channel has reported.
     var latestDeviceTime: Double? {
         channels.values.compactMap(\.lastTime).max() ?? buffer.last?.t
